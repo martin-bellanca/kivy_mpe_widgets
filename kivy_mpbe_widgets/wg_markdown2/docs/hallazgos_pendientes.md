@@ -76,14 +76,18 @@ estado. Actualizar al corregir o al descubrir nuevos.
 
 ## Pendientes
 
-### ⬜ 7. Geometría del StateManager desconectada de la realidad → **Inc 5**
+### ⬜ 7. Geometría del StateManager desconectada de la realidad → **Inc 6**
 - `state.height` queda en la estimación inicial (`_estimate_line_height`); nadie llama
   `update_line_height` cuando el label real cambia de altura. `y_position`,
   `total_height` y `get_visible_in_viewport()` — la base del reciclado propio —
   devuelven valores irreales. Hoy no afecta (el BoxLayout mide solo).
 - **Acción:** cablear la altura real de `MDDocumentLine` al estado (ya bindea
   `label.height`; falta propagar a `state_manager.update_line_height`) antes o al
-  comenzar el Inc 5.
+  comenzar el Inc 6.
+- **Referencia:** hay código de reciclado viejo (no usado) conservado a propósito
+  como consulta para el Inc 6: `core/recycle_box_layout.py`,
+  `core/list_box_layout-VIEJA.py` y `widgets/md_line_editors(recycle).py`. Ver la
+  nota "Referencias para el Inc 6" en `arquitectura.md`.
 
 ### ✅ 8. `move_line` no reindexaba los sets intermedios (Inc 3c.0)
 - `move_line` ahora reconstruye los sets desde los flags de cada LineState
@@ -122,7 +126,7 @@ estado. Actualizar al corregir o al descubrir nuevos.
   porque `self.md_document` sólo se setea en el camino muerto `load_document()`.
 - Hover puede activarse en filas scrolleadas fuera del viewport (colisión por
   coordenadas de ventana; el stencil del ScrollView oculta el dibujo, pero el estado
-  `hotlight` cambia). Se resuelve naturalmente con el reciclado (Inc 5).
+  `hotlight` cambia). Se resuelve naturalmente con el reciclado (Inc 6).
 
 ### ⬜ 12. `MDTableLabel` no es instanciable desde las filas → **portar label**
 - `md_labels.py`: su `__init__` sólo recibe `html_table` (no `md_text`) → `TypeError`

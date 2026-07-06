@@ -30,10 +30,9 @@ combinaciones de teclado/mouse** del editor V2, con columnas de **sub-tarea** y
 | Edición (tipear) | True | Cambia texto → persiste en MDLine + render en vivo | 2 | ✅ |
 | Escape | True | Sale de edición y **anula** los cambios (restaura) | 2 | ✅ |
 
-> ⚠️ **A reconciliar en 3c:** hoy **Enter (en edición)** *confirma*. La conducta
-> definitiva será **partir la línea en el cursor**: inserta una línea abajo con
-> el texto **posterior** al cursor y la línea actual conserva el **anterior**
-> (comportamiento estándar de editor). Se cambia al implementar 3c.
+> ✅ **Reconciliado en 3c:** **Enter (en edición)** ahora **parte la línea en el
+> cursor** (inserta una línea abajo con el texto posterior; la actual conserva el
+> anterior), comportamiento estándar de editor. Ver la tabla de Inc 3c abajo.
 
 ---
 
@@ -77,7 +76,7 @@ combinaciones de teclado/mouse** del editor V2, con columnas de **sub-tarea** y
 | Shift+Enter | True | Insertar línea vacía arriba y editarla (la actual baja sin cambios) | `_on_editor_nav()`→`_on_line_edit_insert_above()` | ADDED | `_on_line_added()` | ✅ |
 | Backspace | True | Al inicio de línea: une con la de arriba (el texto va al final de la anterior; cursor en el punto de unión) | `_on_editor_nav()`→`_on_line_edit_merge(-1)` | REMOVED | `_on_line_removed()` | ✅ |
 | Delete | True | Al final de línea: une con la de abajo (el texto de la siguiente va al final de la actual; cursor en el punto de unión) | `_on_editor_nav()`→`_on_line_edit_merge(+1)` | REMOVED | `_on_line_removed()` | ✅ |
-| Delete (multi) | False | Elimina las líneas seleccionadas | `_handle_delete()` | BATCH | `_on_batch_change()` | ⬜ |
+| Delete (multi) | False | Elimina las líneas seleccionadas | `delete_selection()` | REMOVED | `_on_line_removed()` | ✅ (Inc 3e) |
 | Alt+↑ | T/F | Mover línea arriba | `move_active_line(-1)` (sel) · `_on_line_edit_move_line` (edic) | MOVED | `_on_line_moved()` | ✅ |
 | Alt+↓ | T/F | Mover línea abajo | `move_active_line(+1)` (sel) · `_on_line_edit_move_line` (edic) | MOVED | `_on_line_moved()` | ✅ |
 
@@ -122,10 +121,10 @@ combinaciones de teclado/mouse** del editor V2, con columnas de **sub-tarea** y
 
 ---
 
-## Fuera del Inc 3 (features posteriores)
+## Fuera del Inc 3 (Etapa III)
 
 | Grupo | Acciones | Estado | Nota |
 |---|---|---|---|
-| Undo / Redo | Ctrl+Z, Ctrl+Y | ⬜ | Requiere UndoManager (existe en kivy_mpbe_widgets) |
+| Undo / Redo | Ctrl+Z, Ctrl+Y | ⬜ **Inc 4** | Requiere UndoManager (existe en kivy_mpbe_widgets) |
 | Papelera / Portapapeles | Ctrl+C, Ctrl+V, Ctrl+X | ✅ | Copiar/pegar/cortar líneas (implementado en Inc 3e.4, clipboard interno + sistema) |
-| Filtros | UI filtro: aplicar / limpiar | 🟡 | Ya integrado a nivel app (FilterService); falta atar al StateManager V2 |
+| Filtros | UI filtro: aplicar / limpiar | ⬜ **Inc 4** | Ya integrado a nivel app (FilterService); falta atar al StateManager V2 |

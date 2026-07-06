@@ -1,8 +1,8 @@
 # MDDocumentEditor V2 — Arquitectura (documento vivo)
 
 **Módulo:** `kivy_mpbe_widgets/wg_markdown2`
-**Última actualización:** 2026-07-02
-**Estado:** Etapa I completa · Etapa II (edición) en progreso (Inc 0-2 + 3a hechos)
+**Última actualización:** 2026-07-06
+**Estado:** Etapa I completa · **Etapa II (edición) COMPLETA (Inc 0–3e)** · Etapa III (roadmap) pendiente
 
 Este es el documento **vivo**: refleja el código real y se actualiza en cada
 incremento. El diseño original (con detalles ya superados) está en
@@ -144,11 +144,12 @@ classDiagram
     LineState ..> BaseMDLabel : widget_type
 ```
 
-> **Estado (Inc 0):** el coordinador ya instancia un `MDDocumentLine` por línea
-> (fila liviana que envuelve el label de render y guarda su `LineState`).
-> **Falta para editar:** que `MDDocumentLine` **observe** su `LineState`
-> (reaccionar a `active` en Inc 1 y a `editing` en Inc 2, embebiendo el
-> `MDLineEditor` existente). Esa es la conexión punteada aún pendiente.
+> **Estado (Etapa II completa):** el coordinador instancia un `MDDocumentLine` por
+> línea (fila liviana que envuelve el label de render y guarda su `LineState`), la
+> fila **observa** su `LineState` (reacciona a `active`, `editing`, `selected`,
+> `hotlight` y `on_type_changed`) y la edición se hace con un `MDLineTextInput`
+> overlay/below. Toda la mecánica de teclado (nav, edición, estructural, títulos,
+> selección múltiple) está implementada — ver [tabla_eventos.md](tabla_eventos.md).
 
 ---
 
@@ -210,45 +211,75 @@ sequenceDiagram
 
 ---
 
-## 4. Roadmap de incrementos (Etapa II — edición)
+## 4. Roadmap de incrementos
 
-Avanzamos **de a uno**, verificando en la app antes de seguir.
+Avanzamos **de a uno**, verificando en la app antes de seguir. La **Etapa II
+(edición) está COMPLETA** (Inc 0–3e); sigue la **Etapa III** (roadmap reordenado
+2026-07-05).
 
 ```mermaid
 flowchart TD
     E1["Etapa I: render + scroll<br/>(labels solo lectura)"]:::done
-    I0["Inc 0: render bound a LineState<br/>+ arreglar duplicación de widgets"]:::done
+    I0["Inc 0: render bound a LineState<br/>+ fix duplicación de widgets"]:::done
     I1["Inc 1: hover + selección por click<br/>(GHotlightItem + GSelectItem)"]:::done
     I2["Inc 2: modo edición<br/>(overlay/below + MDLineTextInput)"]:::done
-    I3["Inc 3: teclado + navegación<br/>3a ✅ (flechas/PageUp-Down/Home-End) · 3b-e ⬜"]:::wip
-    I4["Inc 4: control del foco de la App<br/>(coordina foco entre paneles/editor)"]:::todo
-    I5["Inc 5: sistema de reciclado propio<br/>(solo realiza líneas visibles)"]:::todo
+    I3["Inc 3: teclado + navegación<br/>3a nav · 3b edición · 3c estructural<br/>3d títulos · 3e selección múltiple"]:::done
+    I4["Inc 4: Undo/Redo + Filtros"]:::todo
+    I5["Inc 5: control del foco de la App"]:::todo
+    I6["Inc 6: sistema de reciclado propio"]:::todo
+    I7["Inc 7: deuda técnica"]:::todo
+    I8["Inc 8: componentes especiales<br/>(tablas / mermaid / código)"]:::todo
 
-    E1 --> I0 --> I1 --> I2 --> I3 --> I4 --> I5
+    E1 --> I0 --> I1 --> I2 --> I3 --> I4 --> I5 --> I6 --> I7 --> I8
 
     classDef done fill:#bce6bc,stroke:#2e7d32,color:#000;
     classDef wip fill:#ffe9a8,stroke:#b8860b,color:#000;
     classDef todo fill:#eeeeee,stroke:#999,color:#333;
 ```
 
+**Etapa II — edición (COMPLETA ✅)**
+
 | # | Incremento | Estado | Verificación |
 |---|-----------|--------|--------------|
 | I | Render + scroll (labels) | ✅ Hecho | El documento se ve renderizado |
 | 0 | Render bound a `LineState` + fix duplicación | ✅ Hecho | Cada línea es un `MDDocumentLine` atado a su `LineState`; el scroll ya no duplica |
 | 1 | Hover + selección por click | ✅ Hecho | Hover = 2 líneas verticales azules (GHotlightItem); click = selección verde animada desde el click (GSelectItem); la rueda del mouse no selecciona |
-| 2 | Modo edición (click en línea activa) | ✅ Hecho | Click sobre la línea ya seleccionada edita (reemplazó al doble-click, 2026-07-03); `MDLineTextInput` en overlay translúcido o debajo del label (config `editor_placement`); render en vivo; Enter/foco confirma, Esc cancela |
-| 3 | Teclado + navegación | 🟡 En curso | **3a ✅** (↑↓, PageUp/Down, Ctrl+Home/End — a nivel Window). Faltan **3b-3e** (edición por teclado, estructural, títulos, selección múltiple). Detalle y seguimiento en [tabla_eventos.md](tabla_eventos.md) |
-| 4 | Control del foco de la App | ⬜ Pendiente | El foco se coordina entre paneles (árbol, archivos, editor) y la línea/editor activos |
-| 5 | Sistema de reciclado propio | ⬜ Pendiente | Sólo se realizan las líneas visibles en el viewport (adaptado al proyecto); scroll fluido en documentos grandes |
+| 2 | Modo edición (click en línea activa) | ✅ Hecho | Click sobre la línea ya seleccionada edita; `MDLineTextInput` en overlay translúcido o debajo del label (config `editor_placement`); render en vivo; Enter/foco confirma, Esc cancela |
+| 3a | Navegación por teclado | ✅ Hecho | ↑↓, PageUp/Down, Ctrl+Home/End — a nivel Window |
+| 3b | Edición por teclado + saltos entre líneas | ✅ Hecho | F2/Enter editan; ↑↓ mantienen columna; ←→ pasan de línea |
+| 3c | Edición estructural | ✅ Hecho | Enter parte / Shift+Enter inserta arriba; Backspace/Delete unen; Alt+↑↓ mueven |
+| 3d | Navegación por títulos | ✅ Hecho | Ctrl+↑↓ (cualquier nivel), Ctrl+Shift+↑↓ (mismo nivel), Alt+Shift+↑↓ (padre) |
+| 3e | Selección múltiple contigua + acciones de bloque | ✅ Hecho | Shift+↑↓/Click; Delete, Alt+↑↓, Ctrl+C/X/V, Ctrl+D, Tab/Shift+Tab, Ctrl+Espacio/Click, Ctrl+T/L |
 
-> **Nota de diseño (para no generar retrabajo en Inc 3/4):** todo acceso a un
-> widget de línea debe pasar por un único helper (p. ej. `get_line_widget(index)` /
-> `ensure_line_widget(index)`). Hoy devuelve del mapa `_line_widgets`; en el Inc 5
-> ese helper hará scroll + realizará el widget si la línea no está en pantalla.
-> Así el reciclado toca un solo punto y Inc 3/4 quedan "a prueba de reciclado".
+> Detalle exhaustivo de teclas con estado en [tabla_eventos.md](tabla_eventos.md).
+
+**Etapa III — roadmap (PENDIENTE ⬜)**
+
+| # | Incremento | Estado | Verificación |
+|---|-----------|--------|--------------|
+| 4 | **Undo/Redo + Filtros** | ⬜ Próximo | Ctrl+Z/Y deshace/rehace las operaciones (hay `UndoManager` en kivy_mpbe_widgets); el `FilterService` se ata al StateManager V2 |
+| 5 | Control del foco de la App | ⬜ Pendiente | El foco se coordina entre paneles (árbol, archivos, editor) y la línea/editor activos |
+| 6 | Sistema de reciclado propio | ⬜ Pendiente | Sólo se realizan las líneas visibles en el viewport; scroll fluido en documentos grandes (arrastra la geometría real del StateManager) |
+| 7 | Deuda técnica | ⬜ Pendiente | `hallazgos_pendientes.md`: #11b (limpieza), #12 (label de tablas), #13 (head title) |
+| 8 | Componentes especiales | ⬜ Pendiente | Tablas / mermaid / bloques de código (`MDLine` multilínea) |
+
+> **Nota de diseño (a prueba de reciclado):** todo acceso a un widget de línea
+> pasa por un único helper (`get_line_widget(index)`). Hoy devuelve de la lista
+> `_line_widgets`; en el **Inc 6** ese helper hará scroll + realizará el widget si
+> la línea no está en pantalla. Así el reciclado toca un solo punto.
+
+> **Referencias para el Inc 6 (reciclado propio):** hay código de reciclado viejo
+> **no usado** por el coordinador V2 que se conserva a propósito como referencia:
+> - `core/recycle_box_layout.py` — `RecycleBoxLayout` propio con pool de widgets,
+>   placeholders y `update_visible_range()`.
+> - `core/list_box_layout-VIEJA.py` — layout de lista anterior.
+> - `widgets/md_line_editors(recycle).py` — fila editable con lógica de reciclado.
+>
+> No están cableados al flujo actual (que realiza todas las líneas en un `BoxLayout`);
+> son material de consulta para diseñar el reciclado adaptado al proyecto.
 
 ### Bugs/incompletos conocidos
-- ✅ ~~`populate_md_lines` y `_refresh_visible_widgets` duplican widgets~~ → resuelto en Inc 0 (construcción única + `_refresh_visible_widgets` no-op).
-- ✅ ~~`initialize_document` usa atributos no inicializados~~ → resuelto en Inc 0 (limpieza segura).
-- ✅ ~~`activate_line` llama `doc_lines_layout.get_widget(index)` inexistente~~ → resuelto en Inc 1 (usa el mapa `_line_widgets` y delega en el StateManager).
-- `load_document()` (camino alternativo, no usado por la app) llama `state_manager._load_document(md_lines)` con argumento, pero el método ya no lo recibe → revisar si se unifica con `populate_md_lines`.
+- ✅ ~~`populate_md_lines` y `_refresh_visible_widgets` duplican widgets~~ → resuelto en Inc 0.
+- ✅ ~~`initialize_document` usa atributos no inicializados~~ → resuelto en Inc 0.
+- ✅ ~~`activate_line` llama `doc_lines_layout.get_widget(index)` inexistente~~ → resuelto en Inc 1.
+- `load_document()` (camino alternativo, no usado por la app) llama `state_manager._load_document(md_lines)` con argumento que ya no existe → unificar con `populate_md_lines` o eliminar (ver `hallazgos_pendientes.md` #11b).
