@@ -89,8 +89,23 @@ update_line_text(index: int, text: str) -> bool                   # rutea update
 |---|---|---|---|---|
 | A0 | Diseño (este doc) | Modelo principal | Aprobado por el usuario | ✅ |
 | A1 | `core/undo_commands.py` (5 clases) + tests headless en `tests/` | **Codex** | 5/5 tests verdes (worktree `inc4-a1`) | ✅ |
-| A2 | Crear+apilar comandos en las acciones del editor + captura de texto al entrar/salir de edición | Modelo principal | `pytest` + GUI | ⬜ |
-| A3 | Wiring Ctrl+Z / Ctrl+Y en `_on_window_key_down` | Modelo principal | **Usuario en la GUI** | ⬜ |
+| A2.1 | Undo/Redo de **edición de texto** + `UndoManager` en el editor + wiring **Ctrl+Z/Y** (absorbe A3) | Modelo principal | ✅ verificado en GUI | ✅ |
+| A2.2 | **Estructural de edición**: Enter parte · Shift+Enter inserta arriba · Backspace/Delete unen | Modelo principal | GUI | ⬜ |
+| A2.3 | **Bloque**: delete · mover · cortar/pegar · duplicar · indentar · transformar · toggle tarea | Modelo principal | GUI | ⬜ |
+
+**A2.1 — detalle de implementación (código):**
+- `MDDocumentEditor`: `self.undo_manager = UndoManager()` (init); `clear_stack()` en
+  `populate_md_lines`; `_on_line_edit_commit(index, old, new)` apila
+  `TextModifiedCommand` con `add()` si el texto cambió; `_resync_line_labels()` tras
+  undo/redo; Ctrl+Z/Y en `_on_window_key_down` (`_K_Z=122`, `_K_Y=121`).
+- `MDDocumentLine`: el enganche del comando está en `_on_editing(False)` (salida de
+  edición por **cualquier** camino: Enter, foco perdido, F2, o al activarse otra línea
+  por flecha/click → `deactivate_line` pone `editing=False`). Reusa `self._edit_original`
+  como texto previo; en Escape el texto ya se restauró → `old==new` → no apila.
+- **Atajos Ctrl+Shift+Z/Y:** en **visualización** funcionan `Ctrl+Z/Y` y `Ctrl+Shift+Z/Y`
+  (el chequeo es `'ctrl' in mods`). En **edición**, `Ctrl+Shift+Z/Y` se intercepta en el
+  input (`_request_edit_undo`, diferido un frame), sale de edición confirmando y aplica
+  undo/redo global; `Ctrl+Z/Y` sin Shift queda para el undo fino nativo del `TextInput`.
 
 ### Referencia V1 (rastreada por el subagente `explorador`)
 

@@ -112,6 +112,8 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         # - on_edit_insert_above(index): inserta línea vacía arriba (Shift+Enter).
         # - on_edit_title_nav(direction, kind): navega por títulos (Ctrl+↑↓, etc.).
         # - on_edit_select(direction): sale de edición y extiende selección (Shift+↑↓).
+        # - on_edit_commit(index, old_text, new_text): la edición se confirmó
+        #   (para apilar el comando de undo/redo, Inc 4 A2). NO se llama en Escape.
         self.on_edit_nav = None
         self.on_edit_text = None
         self.on_edit_split = None
@@ -120,6 +122,9 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         self.on_edit_insert_above = None
         self.on_edit_title_nav = None
         self.on_edit_select = None
+        self.on_edit_commit = None
+        # - on_edit_undo(redo): Ctrl+Shift+Z/Y en edición → sale y aplica undo/redo.
+        self.on_edit_undo = None
 
         # Observa el modo edición, cambios de tipo y de índice del LineState.
         # El índice sigue al del estado (el StateManager lo reindexa al
@@ -226,6 +231,15 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         if value:
             self._enter_edit()
         else:
+            # Salida de edición por CUALQUIER camino (Enter, foco perdido, F2, o
+            # al activarse otra línea vía flecha/click → deactivate_line pone
+            # editing=False). Es el punto confiable para el undo/redo (Inc 4 A2):
+            # notifica el texto previo→actual de la sesión. En Escape el texto ya
+            # se restauró al original, así que old==new y el coordinador no apila.
+            if self.on_edit_commit is not None and self.line_state.md_line is not None:
+                self.on_edit_commit(
+                    self.index, self._edit_original, self.line_state.md_line.md_text
+                )
             self._exit_edit()
 
     def _enter_edit(self):
@@ -351,6 +365,7 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
     _K_ENTER, _K_NUMPAD_ENTER = 13, 271
     _K_BACKSPACE, _K_DELETE = 8, 127
     _K_SPACE = 32
+    _K_Z, _K_Y = 122, 121             # deshacer / rehacer (Ctrl+Shift en edición)
     _BOX_RE = re.compile(r'\[[ xX]\]')
 
     def _on_editor_nav(self, keycode, modifiers):
@@ -370,6 +385,12 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         if key == self._K_F2:
             self._commit()
             return True
+        if (key in (self._K_Z, self._K_Y)
+                and 'ctrl' in modifiers and 'shift' in modifiers):
+            # Ctrl+Shift+Z/Y en edición (Inc 4 A2): sale de edición y aplica el
+            # undo/redo global. Ctrl+Z/Y sin Shift no se consumen → van al undo
+            # nativo (fino) del TextInput.
+            return self._request_edit_undo(key == self._K_Y)
         if key == self._K_SPACE and 'ctrl' in modifiers:
             # Ctrl+Espacio togglea el checkbox de la tarea en edición (3e.7)
             return self._toggle_task_in_editor()
@@ -521,6 +542,17 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
             return False
         Clock.schedule_once(
             lambda dt: self.on_edit_select(direction), 0)
+        return True
+
+    def _request_edit_undo(self, redo):
+        """
+        Ctrl+Shift+Z/Y en edición: sale de edición (confirma, apilando el comando
+        de la línea si cambió) y aplica undo (redo=False) o redo (redo=True)
+        global. Consume la tecla. Diferido un frame (como los demás _request_*).
+        """
+        if self.on_edit_undo is None:
+            return False
+        Clock.schedule_once(lambda dt: self.on_edit_undo(redo), 0)
         return True
 
     def _exit_edit(self):

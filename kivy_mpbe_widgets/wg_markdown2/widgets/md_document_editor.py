@@ -42,6 +42,10 @@ from kivy_mpbe_widgets.wg_markdown2.widgets.md_document_line import (
 from ..core.state_manager import DocumentStateManager as StateManager
 from ..core.recycle_box_layout import RecycleBoxLayout  # Version a Futuro
 # from ..core.list_box_layout import ListBoxLayout  # Voy a usar BoxLayout por ahora para simplificar (Etapa I)
+from ..core.undo_commands import TextModifiedCommand
+
+# Undo/Redo (Inc 4): pila de comandos deshacer/rehacer
+from kivy_mpbe_widgets.wg_undo.undo_manager import UndoManager
 
 # Importar MDDocument
 from helpers_mpbe.markdown_document.md_document import MDDocument, MDLine
@@ -119,6 +123,9 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         # contenido lo cambió otra app.
         self._clipboard_lines = None
         self._clipboard_sig = None
+        # Undo/Redo (Inc 4 A2): pila de comandos a nivel documento. Se limpia al
+        # cargar un documento nuevo (populate_md_lines).
+        self.undo_manager = UndoManager()
 
         # ====================================================================
         # Configuración de ScrollView (ANTES de super().__init__)
@@ -269,6 +276,8 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         self._release_line_widgets()
         # El teclado del documento se re-activa al activar una línea del nuevo doc
         self._kbd_active = False
+        # El historial de undo/redo es por documento: empezar limpio (como V1)
+        self.undo_manager.clear_stack()
 
         for line_state in self.state_manager.get_line_states():
             line_widget = self._create_line_widget(line_state)
@@ -292,7 +301,51 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         line_widget.on_edit_insert_above = self._on_line_edit_insert_above
         line_widget.on_edit_title_nav = self._on_line_edit_title_nav
         line_widget.on_edit_select = self._on_line_edit_select
+        line_widget.on_edit_commit = self._on_line_edit_commit
+        line_widget.on_edit_undo = self._on_edit_undo
         return line_widget
+
+    def _on_edit_undo(self, redo: bool):
+        """
+        Ctrl+Shift+Z/Y desde edición (Inc 4 A2): sale de edición confirmando (el
+        commit apila el comando de la línea vía _on_editing) y aplica undo/redo
+        global. Diferido desde el input, así que aquí ya es seguro tocar el foco.
+        """
+        idx = self.state_manager.get_active_index()
+        if idx is not None:
+            self.state_manager.update_state(idx, editing=False)  # sale + commit
+        if redo:
+            self.undo_manager.redo()
+        else:
+            self.undo_manager.undo()
+        self._resync_line_labels()
+
+    def _on_line_edit_commit(self, index: int, old_text: str, new_text: str):
+        """
+        Una sesión de edición confirmó (Inc 4 A2.1). Si el texto cambió respecto
+        del que tenía al entrar a editar, apila un TextModifiedCommand para poder
+        deshacer/rehacer la línea completa con un solo Ctrl+Z/Y.
+
+        Se usa `add()` (no `execute()`): el cambio ya ocurrió en vivo por el
+        embudo del StateManager mientras se tipeaba. Escape NO llega acá (restaura
+        y sale sin pasar por _commit), así que un cancelado no genera comando.
+        """
+        if old_text != new_text:
+            self.undo_manager.add(
+                TextModifiedCommand(self.state_manager, index, old_text, new_text)
+            )
+
+    def _resync_line_labels(self):
+        """
+        Refresca el label de cada fila desde su estado (Inc 4 A2). Necesario tras
+        undo/redo porque `update_line_text` sólo re-renderiza el label cuando
+        cambia el TIPO de línea; para cambios de texto del mismo tipo, el refresco
+        del label lo hace normalmente la propia fila en vivo, que aquí no ocurre.
+        """
+        for line_widget in self._line_widgets:
+            md_line = line_widget.line_state.md_line
+            if md_line is not None:
+                line_widget.label.md_text = md_line.md_text
 
     def _on_line_edit_select(self, direction: int):
         """
@@ -1231,6 +1284,7 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
     _K_TAB = 9                        # indentar / desindentar (Shift)
     _K_SPACE = 32                     # toggle tarea (con Ctrl)
     _K_T, _K_L = 116, 108             # transformar a tarea / lista (con Ctrl)
+    _K_Z, _K_Y = 122, 121             # deshacer / rehacer (con Ctrl)
 
     def _is_editing(self) -> bool:
         """True si la línea activa está en modo edición."""
@@ -1259,6 +1313,18 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         if not self._kbd_active or self._is_editing():
             return False
         mods = modifiers or []
+
+        # Ctrl+Z / Ctrl+Y: deshacer / rehacer (Inc 4 A2). Sólo fuera de edición
+        # (el gateo `_is_editing()` de arriba ya lo asegura; en edición Z/Y van al
+        # TextInput nativo). Tras deshacer/rehacer se re-sincronizan los labels.
+        if key == self._K_Z and 'ctrl' in mods:
+            self.undo_manager.undo()
+            self._resync_line_labels()
+            return True
+        elif key == self._K_Y and 'ctrl' in mods:
+            self.undo_manager.redo()
+            self._resync_line_labels()
+            return True
 
         if key == self._K_UP:
             if 'ctrl' in mods:  # Ctrl+↑ título (3d): +Shift mismo nivel
