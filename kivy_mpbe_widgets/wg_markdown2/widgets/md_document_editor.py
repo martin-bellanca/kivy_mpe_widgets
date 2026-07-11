@@ -44,7 +44,8 @@ from ..core.state_manager import DocumentStateManager as StateManager
 from ..core.recycle_box_layout import RecycleBoxLayout  # Version a Futuro
 # from ..core.list_box_layout import ListBoxLayout  # Voy a usar BoxLayout por ahora para simplificar (Etapa I)
 from ..core.undo_commands import (
-    TextModifiedCommand, InsertLinesCommand, RemoveLinesCommand, MacroCommand,
+    TextModifiedCommand, InsertLinesCommand, RemoveLinesCommand,
+    MoveLinesCommand, MacroCommand,
 )
 
 # Undo/Redo (Inc 4): pila de comandos deshacer/rehacer
@@ -357,14 +358,72 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
 
     def _apply_undo(self, redo: bool):
         """
-        Aplica undo o redo global y refresca los labels (texto). Único punto para
-        los 3 disparadores (Ctrl+Z, Ctrl+Y y Ctrl+Shift desde edición).
+        Aplica undo o redo global, refresca los labels y re-selecciona la línea
+        afectada por el comando (A2.x). Único punto para los 3 disparadores
+        (Ctrl+Z, Ctrl+Y y Ctrl+Shift desde edición).
+
+        La re-selección deja la activa SIEMPRE válida: si el comando borró la
+        línea activa, `get_active_index()` quedaría en None y ↑/↓ saltaría a la
+        última (ver _navigate). Al reactivar la línea afectada se evita eso y la
+        selección aterriza donde ocurrió el cambio.
         """
         if redo:
             self.undo_manager.redo()
+            cmd = (self.undo_manager.undo_stack[-1]
+                   if self.undo_manager.undo_stack else None)
         else:
             self.undo_manager.undo()
+            cmd = (self.undo_manager.redo_stack[-1]
+                   if self.undo_manager.redo_stack else None)
         self._resync_line_labels()
+        self._reselect_after_undo(self._undo_focus_index(cmd, redo))
+
+    def _undo_focus_index(self, cmd, redo: bool):
+        """
+        Índice de la línea a re-seleccionar tras aplicar `cmd` (undo o redo).
+        Deriva del tipo de comando usando sus atributos (no toca el módulo de
+        comandos), clampado a [0, total-1]. None si no hay documento/comando.
+        """
+        total = self.state_manager.get_total_lines()
+        if cmd is None or total == 0:
+            return None
+
+        def clamp(i):
+            return max(0, min(i, total - 1))
+
+        if isinstance(cmd, TextModifiedCommand):
+            return clamp(cmd.index)
+        if isinstance(cmd, InsertLinesCommand):
+            return clamp(cmd.index)
+        if isinstance(cmd, RemoveLinesCommand):
+            return clamp(min(cmd.indices)) if cmd.indices else None
+        if isinstance(cmd, MoveLinesCommand):
+            return clamp(cmd.to_index if redo else cmd.from_index)
+        if isinstance(cmd, MacroCommand):
+            for sub in cmd.commands:
+                idx = self._undo_focus_index(sub, redo)
+                if idx is not None:
+                    return idx
+        return None
+
+    def _reselect_after_undo(self, target):
+        """
+        Re-selecciona limpio la línea `target` tras undo/redo. Limpia el verde
+        viejo a nivel widget (el `_selected_set` quedó con índices stale por el
+        reindexado del comando) y reactiva la línea afectada, dejando activa +
+        selección coherentes.
+        """
+        target_widget = (self.get_line_widget(target)
+                         if target is not None else None)
+        for w in self._line_widgets:
+            if w is not target_widget:
+                w.unselect('fade')
+        self._selected_set = set()
+        self._selection_anchor = None
+        self.active_line_widget = None
+        if target is not None:
+            self.activate_line(target)
+            self._scroll_to_line(target)
 
     @contextmanager
     def _suppress_commits(self):

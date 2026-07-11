@@ -92,7 +92,7 @@ update_line_text(index: int, text: str) -> bool                   # rutea update
 | A2.1 | Undo/Redo de **edición de texto** + `UndoManager` en el editor + wiring **Ctrl+Z/Y** (absorbe A3) | Modelo principal | ✅ verificado en GUI | ✅ |
 | A2.2 | **Estructural de edición**: Enter parte · Shift+Enter inserta arriba · Backspace/Delete unen | Modelo principal | ✅ verificado en GUI (ver A2.x) | ✅ |
 | A2.3 | **Bloque**: delete · mover · cortar/pegar · duplicar · indentar · transformar · toggle tarea | Modelo principal | GUI | ⬜ |
-| A2.x | **Fix selección post-undo/redo**: re-seleccionar la línea afectada por el comando (activa siempre válida) | Modelo principal | GUI | ⬜ próximo |
+| A2.x | **Fix selección post-undo/redo**: re-seleccionar la línea afectada por el comando (activa siempre válida) | Modelo principal | ✅ verificado en GUI | ✅ |
 
 **A2.2 — detalle de implementación:**
 - `InsertLinesCommand` deriva el tipo (`update_type()`) al insertar.
@@ -103,11 +103,13 @@ update_line_text(index: int, text: str) -> bool                   # rutea update
   disparadores (undo/redo + `_resync_line_labels`).
 - `MDDocumentLine.reset_edit_baseline()` para Delete-merge (la línea sigue en edición).
 
-**Limitación conocida (→ A2.x):** tras varios undo/redo la **línea seleccionada** puede
-quedar desfasada, y si el undo borra la línea activa, `get_active_index()` queda `None`
-y ↑/↓ salta a la última. Fix: re-seleccionar la línea afectada por el comando tras
-undo/redo (deja la activa siempre válida). Un intento previo de "re-sincronizar la copia
-stale" se revirtió por empeorar el salto.
+**A2.x — fix de selección post-undo/redo (✅):** tras cada undo/redo, `_apply_undo`
+asoma el comando aplicado (pila del `UndoManager`), deriva la línea afectada con
+`_undo_focus_index` (por tipo de comando, usando sus atributos; no toca el módulo de
+comandos) y `_reselect_after_undo` la re-selecciona limpio. Resuelve el desfasaje de la
+línea verde y, al dejar la activa **siempre válida**, evita que ↑/↓ salte a la última
+cuando el undo borró la línea activa. (Un intento previo de "re-sincronizar la copia
+stale `_selected_set`" se descartó por no cubrir el caso de activa=None.)
 
 **A2.1 — detalle de implementación (código):**
 - `MDDocumentEditor`: `self.undo_manager = UndoManager()` (init); `clear_stack()` en
