@@ -21,6 +21,7 @@ Autor: Martin Pablo Bellanca
 """
 
 import re
+from contextlib import contextmanager
 from typing import Optional
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.behaviors import FocusBehavior
@@ -42,7 +43,9 @@ from kivy_mpbe_widgets.wg_markdown2.widgets.md_document_line import (
 from ..core.state_manager import DocumentStateManager as StateManager
 from ..core.recycle_box_layout import RecycleBoxLayout  # Version a Futuro
 # from ..core.list_box_layout import ListBoxLayout  # Voy a usar BoxLayout por ahora para simplificar (Etapa I)
-from ..core.undo_commands import TextModifiedCommand
+from ..core.undo_commands import (
+    TextModifiedCommand, InsertLinesCommand, RemoveLinesCommand, MacroCommand,
+)
 
 # Undo/Redo (Inc 4): pila de comandos deshacer/rehacer
 from kivy_mpbe_widgets.wg_undo.undo_manager import UndoManager
@@ -126,6 +129,10 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         # Undo/Redo (Inc 4 A2): pila de comandos a nivel documento. Se limpia al
         # cargar un documento nuevo (populate_md_lines).
         self.undo_manager = UndoManager()
+        # Supresión del auto-commit de texto (A2.2): durante una op estructural
+        # (partir/unir líneas) la línea que sale de edición NO debe apilar su
+        # propio TextModifiedCommand — el cambio ya va dentro del MacroCommand.
+        self._suppress_edit_commit = False
 
         # ====================================================================
         # Configuración de ScrollView (ANTES de super().__init__)
@@ -314,11 +321,7 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         idx = self.state_manager.get_active_index()
         if idx is not None:
             self.state_manager.update_state(idx, editing=False)  # sale + commit
-        if redo:
-            self.undo_manager.redo()
-        else:
-            self.undo_manager.undo()
-        self._resync_line_labels()
+        self._apply_undo(redo)
 
     def _on_line_edit_commit(self, index: int, old_text: str, new_text: str):
         """
@@ -329,7 +332,12 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         Se usa `add()` (no `execute()`): el cambio ya ocurrió en vivo por el
         embudo del StateManager mientras se tipeaba. Escape NO llega acá (restaura
         y sale sin pasar por _commit), así que un cancelado no genera comando.
+
+        Durante una op estructural (A2.2) queda suprimido: el cambio de texto de
+        la línea afectada ya va dentro del MacroCommand de la op.
         """
+        if self._suppress_edit_commit:
+            return
         if old_text != new_text:
             self.undo_manager.add(
                 TextModifiedCommand(self.state_manager, index, old_text, new_text)
@@ -346,6 +354,31 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             md_line = line_widget.line_state.md_line
             if md_line is not None:
                 line_widget.label.md_text = md_line.md_text
+
+    def _apply_undo(self, redo: bool):
+        """
+        Aplica undo o redo global y refresca los labels (texto). Único punto para
+        los 3 disparadores (Ctrl+Z, Ctrl+Y y Ctrl+Shift desde edición).
+        """
+        if redo:
+            self.undo_manager.redo()
+        else:
+            self.undo_manager.undo()
+        self._resync_line_labels()
+
+    @contextmanager
+    def _suppress_commits(self):
+        """
+        Suprime el auto-commit de texto (A2.2) mientras dura una op estructural.
+        Cubre TODO el cuerpo del handler (no sólo el execute): el `edit_line` que
+        mueve el foco fuera de la línea truncada también dispararía un commit
+        suelto que debe quedar dentro del MacroCommand de la op, no aparte.
+        """
+        self._suppress_edit_commit = True
+        try:
+            yield
+        finally:
+            self._suppress_edit_commit = False
 
     def _on_line_edit_select(self, direction: int):
         """
@@ -375,14 +408,16 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         col = max(0, min(cursor_col, len(text)))
         before, after = text[:col], text[col:]
 
-        # La línea actual conserva 'before' (por el embudo del StateManager)
-        self.state_manager.update_line_text(index, before)
-        # Nueva línea debajo con 'after' → on_line_added crea su fila
-        new_md_line = MDLine(after, None, None)
-        new_md_line.update_type()
-        self.state_manager.insert_line(index + 1, new_md_line)
-        # Editar la nueva línea con el cursor al inicio
-        self.edit_line(index + 1, cursor_col=0)
+        # Un solo paso de undo (A2.2): truncar 'index' a 'before' + insertar la
+        # nueva línea 'after' debajo. Suprimir el auto-commit: el cambio de texto
+        # de 'index' ya va dentro del MacroCommand.
+        with self._suppress_commits():
+            self.undo_manager.execute(MacroCommand([
+                TextModifiedCommand(self.state_manager, index, text, before),
+                InsertLinesCommand(self.state_manager, index + 1, [after]),
+            ]))
+            # Editar la nueva línea con el cursor al inicio
+            self.edit_line(index + 1, cursor_col=0)
 
     def _on_line_edit_insert_above(self, index: int):
         """
@@ -390,10 +425,14 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         3c.1). La línea actual baja sin cambios; la edición va a la nueva (índice
         `index`) con el cursor al inicio.
         """
-        new_md_line = MDLine('', None, None)
-        new_md_line.update_type()
-        self.state_manager.insert_line(index, new_md_line)  # empuja la actual abajo
-        self.edit_line(index, cursor_col=0)
+        # Un paso de undo (A2.2): insertar una línea vacía en 'index' (la actual
+        # baja a index+1). Suprimir el auto-commit por si el reacomodo del foco
+        # dispara un commit (la línea actual no cambia de texto).
+        with self._suppress_commits():
+            self.undo_manager.execute(
+                InsertLinesCommand(self.state_manager, index, [''])
+            )
+            self.edit_line(index, cursor_col=0)
 
     def _on_line_edit_merge(self, index: int, direction: int):
         """
@@ -413,11 +452,18 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             prev_text = self.state_manager.get_md_line(prev).md_text
             cur_text = self.state_manager.get_md_line(index).md_text
             join_col = len(prev_text)
-            self.state_manager.update_line_text(prev, prev_text + cur_text)
-            self.state_manager.remove_line(index)   # borra la actual (en edición)
-            # La anterior no estaba en edición → edit_line arranca su editor
-            # con el texto ya unido y el cursor en el punto de unión.
-            self.edit_line(prev, cursor_col=join_col)
+            # Un paso de undo (A2.2): unir prev+cur en 'prev' y borrar 'index'.
+            # RemoveLinesCommand captura el texto de 'index' al ejecutar → su undo
+            # lo reinserta con cur_text.
+            with self._suppress_commits():
+                self.undo_manager.execute(MacroCommand([
+                    TextModifiedCommand(self.state_manager, prev,
+                                        prev_text, prev_text + cur_text),
+                    RemoveLinesCommand(self.state_manager, [index]),
+                ]))
+                # La anterior no estaba en edición → edit_line arranca su editor
+                # con el texto ya unido y el cursor en el punto de unión.
+                self.edit_line(prev, cursor_col=join_col)
         else:
             # Delete: unir con la línea de abajo
             if index >= self.state_manager.get_total_lines() - 1:
@@ -426,13 +472,21 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             cur_text = self.state_manager.get_md_line(index).md_text
             next_text = self.state_manager.get_md_line(nxt).md_text
             join_col = len(cur_text)
-            self.state_manager.remove_line(nxt)      # borra la de abajo
-            # La actual ya está en edición → refresco su editor con el texto
-            # unido (setear .text persiste vía embudo y re-renderiza el label).
+            joined = cur_text + next_text
+            # Un paso de undo (A2.2): unir cur+next en 'index' y borrar 'nxt'.
+            with self._suppress_commits():
+                self.undo_manager.execute(MacroCommand([
+                    TextModifiedCommand(self.state_manager, index, cur_text, joined),
+                    RemoveLinesCommand(self.state_manager, [nxt]),
+                ]))
+            # La actual sigue en edición: refrescar su editor con el texto unido y
+            # reubicar el cursor. Resetear el baseline de la sesión para que, al
+            # salir, el auto-commit NO recuente el cambio (ya está en el Macro).
             line_widget = self.get_line_widget(index)
             if line_widget is not None and line_widget.editor is not None:
-                line_widget.editor.text = cur_text + next_text
+                line_widget.editor.text = joined
                 line_widget.editor.cursor = (join_col, 0)
+                line_widget.reset_edit_baseline(joined)
 
     def _layout_kivy_index(self, doc_index: int) -> int:
         """
@@ -1318,12 +1372,10 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         # (el gateo `_is_editing()` de arriba ya lo asegura; en edición Z/Y van al
         # TextInput nativo). Tras deshacer/rehacer se re-sincronizan los labels.
         if key == self._K_Z and 'ctrl' in mods:
-            self.undo_manager.undo()
-            self._resync_line_labels()
+            self._apply_undo(redo=False)
             return True
         elif key == self._K_Y and 'ctrl' in mods:
-            self.undo_manager.redo()
-            self._resync_line_labels()
+            self._apply_undo(redo=True)
             return True
 
         if key == self._K_UP:

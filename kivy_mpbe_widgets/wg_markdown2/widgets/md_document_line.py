@@ -611,6 +611,15 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         """Enter confirma la edición (input multiline=False)."""
         self._commit()
 
+    def reset_edit_baseline(self, text):
+        """
+        Reajusta el texto base de la sesión de edición (Inc 4 A2.2). Tras una op
+        estructural que deja la línea EN edición con texto nuevo (Delete-merge),
+        el auto-commit de salida no debe recontar ese cambio: ya está en el
+        MacroCommand de la op.
+        """
+        self._edit_original = text
+
     def _commit(self):
         """Confirma la edición (el texto ya está persistido)."""
         self.line_state.editing = False

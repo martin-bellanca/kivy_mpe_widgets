@@ -41,9 +41,11 @@ class InsertLinesCommand(Command):
         self.texts = list(texts)
 
     def execute(self):
-        """Inserta las lineas en el mismo orden recibido."""
+        """Inserta las lineas en el mismo orden recibido, derivando el tipo."""
         for offset, text in enumerate(self.texts):
-            self.sm.insert_line(self.index + offset, MDLine(text, None, None))
+            md_line = MDLine(text, None, None)
+            md_line.update_type()  # deriva el tipo del texto (titulo, lista, etc.)
+            self.sm.insert_line(self.index + offset, md_line)
 
     def undo(self):
         """Elimina las lineas insertadas desde el indice mayor al menor."""

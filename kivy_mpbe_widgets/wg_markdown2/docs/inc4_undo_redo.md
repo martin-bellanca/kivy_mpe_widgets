@@ -90,8 +90,24 @@ update_line_text(index: int, text: str) -> bool                   # rutea update
 | A0 | Diseño (este doc) | Modelo principal | Aprobado por el usuario | ✅ |
 | A1 | `core/undo_commands.py` (5 clases) + tests headless en `tests/` | **Codex** | 5/5 tests verdes (worktree `inc4-a1`) | ✅ |
 | A2.1 | Undo/Redo de **edición de texto** + `UndoManager` en el editor + wiring **Ctrl+Z/Y** (absorbe A3) | Modelo principal | ✅ verificado en GUI | ✅ |
-| A2.2 | **Estructural de edición**: Enter parte · Shift+Enter inserta arriba · Backspace/Delete unen | Modelo principal | GUI | ⬜ |
+| A2.2 | **Estructural de edición**: Enter parte · Shift+Enter inserta arriba · Backspace/Delete unen | Modelo principal | ✅ verificado en GUI (ver A2.x) | ✅ |
 | A2.3 | **Bloque**: delete · mover · cortar/pegar · duplicar · indentar · transformar · toggle tarea | Modelo principal | GUI | ⬜ |
+| A2.x | **Fix selección post-undo/redo**: re-seleccionar la línea afectada por el comando (activa siempre válida) | Modelo principal | GUI | ⬜ próximo |
+
+**A2.2 — detalle de implementación:**
+- `InsertLinesCommand` deriva el tipo (`update_type()`) al insertar.
+- Editor: flag `_suppress_edit_commit` + context manager `_suppress_commits()` (cubre
+  el `edit_line` que saca el foco de la línea truncada); los 4 handlers estructurales
+  (`_on_line_edit_split/insert_above/merge`) reescritos a **command-driven**
+  (`undo_manager.execute(MacroCommand([...]))`), y `_apply_undo` unifica los 3
+  disparadores (undo/redo + `_resync_line_labels`).
+- `MDDocumentLine.reset_edit_baseline()` para Delete-merge (la línea sigue en edición).
+
+**Limitación conocida (→ A2.x):** tras varios undo/redo la **línea seleccionada** puede
+quedar desfasada, y si el undo borra la línea activa, `get_active_index()` queda `None`
+y ↑/↓ salta a la última. Fix: re-seleccionar la línea afectada por el comando tras
+undo/redo (deja la activa siempre válida). Un intento previo de "re-sincronizar la copia
+stale" se revirtió por empeorar el salto.
 
 **A2.1 — detalle de implementación (código):**
 - `MDDocumentEditor`: `self.undo_manager = UndoManager()` (init); `clear_stack()` en
@@ -102,7 +118,7 @@ update_line_text(index: int, text: str) -> bool                   # rutea update
   edición por **cualquier** camino: Enter, foco perdido, F2, o al activarse otra línea
   por flecha/click → `deactivate_line` pone `editing=False`). Reusa `self._edit_original`
   como texto previo; en Escape el texto ya se restauró → `old==new` → no apila.
-- **Atajos Ctrl+Shift+Z/Y:** en **visualización** funcionan `Ctrl+Z/Y` y `Ctrl+Shift+Z/Y`
+- **Atajos undo/redo:** en **visualización** funcionan `Ctrl+Z/Y` y `Ctrl+Shift+Z/Y`
   (el chequeo es `'ctrl' in mods`). En **edición**, `Ctrl+Shift+Z/Y` se intercepta en el
   input (`_request_edit_undo`, diferido un frame), sale de edición confirmando y aplica
   undo/redo global; `Ctrl+Z/Y` sin Shift queda para el undo fino nativo del `TextInput`.
