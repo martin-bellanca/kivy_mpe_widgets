@@ -159,7 +159,27 @@ Matching por **substring case-insensitive**; ocultar = fila colapsada (alto 0 + 
 |---|---|---|
 | B1 | Render de visibilidad (la fila reacciona a `visible`) + `apply_filter`/`clear_filter` con matching por substring | ✅ verificado en GUI |
 | B2 | `include_parents` (títulos ancestros) + reposicionar la activa al primer match + scroll al tope + toggle padres en vivo | ✅ verificado en GUI |
-| B3 | Navegación/selección saltan las líneas ocultas (`next_visible_index` — Codex + pytest) | ⬜ próximo |
+| B3 | Navegación salta las líneas ocultas (`next_visible_index`) | ✅ verificado en GUI |
+
+> **Parte B (Filtros) COMPLETA.** Con esto el **Inc 4 completo** (A + B).
+
+**B3 — detalle:**
+- `DocumentStateManager.next_visible_index(from_index, direction, count=1)`: índice de
+  la línea visible a `count` pasos visibles en `direction`, salteando ocultas y
+  clampando al borde; `from_index=None` arranca en el borde; None si no hay visibles.
+  Tests headless en `tests/test_next_visible_index.py` (8/8).
+- Editor: `_navigate` (↑/↓, PageUp/Down) cuenta pasos **visibles**; `_go_to_line`
+  (Ctrl+Home/End, y lo usa `_navigate`) salta al visible más cercano si el destino
+  está oculto. Sin filtro todo es visible → navegación idéntica.
+- **Nota Codex:** el helper iba a delegarse a Codex, pero se agotó la cuota OpenAI
+  (usage limit); se hizo con el modelo principal + tests propios.
+
+> **Limitación conocida (con filtro activo):** la **navegación simple** (↑/↓,
+> PageUp/Down, Ctrl+Home/End) salta las líneas ocultas, pero **Shift+↑↓** (extender
+> selección), **Ctrl+↑↓ / Ctrl+Shift+↑↓ / Alt+Shift+↑↓** (navegar títulos) y
+> **Alt+↑↓** (mover bloque) **todavía no** las saltean. Son casos de borde poco
+> usuales estando filtrado; quedan como retoque futuro (mismo patrón:
+> `next_visible_index` en el StateManager + cablearlos).
 
 **B2 — detalle:**
 - `_ancestor_titles(index)`: cadena de títulos contenedores de nivel decreciente

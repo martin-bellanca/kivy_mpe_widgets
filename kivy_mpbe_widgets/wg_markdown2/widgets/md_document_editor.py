@@ -1646,21 +1646,21 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
 
     def _navigate(self, delta: int) -> bool:
         """
-        Mueve la línea activa `delta` posiciones (+ abajo, - arriba), clampando
-        a los bordes. Devuelve True (evento consumido).
+        Mueve la línea activa `delta` pasos VISIBLES (+ abajo, - arriba), salteando
+        las líneas ocultas por el filtro (Inc 4 B3) y clampando a los bordes.
+        Devuelve True (evento consumido).
         """
         total = self.state_manager.get_total_lines()
         if total == 0:
             return False
 
         current = self.state_manager.get_active_index()
-        if current is None:
-            target = 0 if delta > 0 else total - 1
-        else:
-            target = current + delta
+        direction = 1 if delta > 0 else -1
+        target = self.state_manager.next_visible_index(current, direction, abs(delta))
+        if target is None:
+            return False
 
-        direction = 'down' if delta > 0 else 'up'
-        self._go_to_line(target, direction)
+        self._go_to_line(target, 'down' if delta > 0 else 'up')
         return True
 
     def _go_to_line(self, target: int, direction: str = 'fade'):
@@ -1672,6 +1672,16 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         if total == 0:
             return
         target = max(0, min(target, total - 1))
+        # Si el destino está oculto (filtro), ir a la visible más cercana: primero
+        # hacia adelante, si no hay, hacia atrás. Cubre Ctrl+Home/End con filtro.
+        st = self.state_manager.get_state(target)
+        if st is not None and not st.visible:
+            nxt = self.state_manager.next_visible_index(target, 1)
+            if nxt is None:
+                nxt = self.state_manager.next_visible_index(target, -1)
+            if nxt is None:
+                return
+            target = nxt
         if target != self.state_manager.get_active_index():
             self.activate_line(target, direction=direction)
         self._scroll_to_line(target)

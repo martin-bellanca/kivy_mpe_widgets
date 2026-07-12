@@ -419,6 +419,38 @@ class DocumentStateManager(EventDispatcher):
             i -= 1
         return 0
 
+    def next_visible_index(self, from_index, direction, count=1):
+        """
+        Índice de la línea VISIBLE a `count` pasos visibles de `from_index` en
+        `direction` (+1 adelante/abajo, -1 atrás/arriba), salteando las ocultas.
+
+        - Clampa al borde: si no hay tantas visibles, devuelve la última alcanzada.
+        - `from_index is None`: arranca fuera del borde (el 1er paso cae en la
+          primera visible con +1, o la última con -1).
+        - Sin ninguna visible en esa dirección: devuelve `from_index` si es visible,
+          si no None. Sin ninguna visible en todo el documento: None.
+        """
+        n = len(self._line_states)
+        # Última visible alcanzada: arranca en from_index si es visible.
+        result = (from_index
+                  if (from_index is not None and 0 <= from_index < n
+                      and self._line_states[from_index].visible)
+                  else None)
+        if from_index is None:
+            i = -1 if direction > 0 else n
+        else:
+            i = from_index
+        steps = 0
+        i += direction
+        while 0 <= i < n:
+            if self._line_states[i].visible:
+                result = i
+                steps += 1
+                if steps >= count:
+                    break
+            i += direction
+        return result
+
     def get_visible_lines_count(self) -> int:
         """
         Obtener número de líneas visibles (no filtradas).
