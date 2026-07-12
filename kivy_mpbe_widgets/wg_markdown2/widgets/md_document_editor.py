@@ -31,6 +31,7 @@ from kivy.logger import Logger
 from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.widget import Widget
 
 # Importar ThemableBehavior
 from kivy_mpbe_widgets.theming import ThemableBehavior
@@ -178,23 +179,41 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         self.doc_lines_layout = BoxLayout(  # Versión Actual
             orientation='vertical', size_hint_y=None, spacing=0, padding=0
         )
-        # El layout crece con su contenido para que el ScrollView pueda desplazarlo.
+        # El layout de líneas crece con su contenido (para poder desplazarlo).
         self.doc_lines_layout.bind(
-            minimum_height=self.doc_lines_layout.setter('height')
-        )
+            minimum_height=self.doc_lines_layout.setter('height'))
+
+        # Espaciador que absorbe el sobrante cuando el contenido (documento chico
+        # o resultado de filtro) es más corto que el viewport, empujando las
+        # líneas hacia ARRIBA (si no, un BoxLayout vertical empaqueta los hijos de
+        # alto fijo hacia abajo y el contenido queda anclado al fondo).
+        self._bottom_spacer = Widget(size_hint_y=None, height=0)
+
+        # Contenido del ScrollView: [líneas] arriba, [espaciador] abajo. En un
+        # BoxLayout vertical el primer hijo agregado queda ARRIBA, así que las
+        # líneas van primero y el espaciador después. `doc_lines_layout` sigue
+        # conteniendo SOLO filas (la matemática de índices no se ve afectada).
+        self._scroll_content = BoxLayout(orientation='vertical', size_hint_y=None)
+        self._scroll_content.bind(
+            minimum_height=self._scroll_content.setter('height'))
+        self._scroll_content.add_widget(self.doc_lines_layout)
+        self._scroll_content.add_widget(self._bottom_spacer)
 
         # Lista de MDDocumentLine en orden del documento (índice == posición).
         # Lista (no dict) para que insertar/borrar/mover corran los índices
         # solos (Inc 3c). Poblada en populate_md_lines.
         self._line_widgets = []
 
-        self.add_widget(self.doc_lines_layout)
+        self.add_widget(self._scroll_content)
 
         # ====================================================================
         # Bind eventos
         # ====================================================================
         self.bind(scroll_y=self._on_scroll)
         self.bind(size=self._on_size_changed)
+        # Alto del espaciador = sobrante del viewport sobre el contenido.
+        self.bind(height=self._sync_bottom_spacer)
+        self.doc_lines_layout.bind(height=self._sync_bottom_spacer)
 
         # Eventos estructurales del StateManager: el editor mantiene sus filas
         # y el layout en sync con inserciones/borrados/movimientos (Inc 3c).
@@ -219,6 +238,17 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
     # ==========================================================================
     # CORE: Gestión de Documento
     # ==========================================================================
+
+    def _sync_bottom_spacer(self, *args):
+        """
+        Alto del espaciador inferior = sobrante del viewport sobre el contenido de
+        líneas (0 si el contenido es más alto). Con contenido más corto que la
+        pantalla empuja las líneas hacia arriba; con contenido más alto no ocupa
+        nada y el scroll funciona normal.
+        """
+        if self.doc_lines_layout is not None and self._bottom_spacer is not None:
+            self._bottom_spacer.height = max(
+                0, self.height - self.doc_lines_layout.height)
 
     def _release_line_widgets(self):
         """
@@ -376,7 +406,7 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             cmd = (self.undo_manager.redo_stack[-1]
                    if self.undo_manager.redo_stack else None)
         self._resync_line_labels()
-        self._reselect_after_undo(self._undo_focus_index(cmd, redo))
+        self._select_only(self._undo_focus_index(cmd, redo))
 
     def _undo_focus_index(self, cmd, redo: bool):
         """
@@ -406,12 +436,12 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
                     return idx
         return None
 
-    def _reselect_after_undo(self, target):
+    def _select_only(self, target):
         """
-        Re-selecciona limpio la línea `target` tras undo/redo. Limpia el verde
-        viejo a nivel widget (el `_selected_set` quedó con índices stale por el
-        reindexado del comando) y reactiva la línea afectada, dejando activa +
-        selección coherentes.
+        Deja una selección simple y coherente en la línea `target` (o ninguna si
+        es None). Limpia el verde viejo a nivel widget (robusto ante `_selected_set`
+        stale) y reactiva `target`. Se usa tras undo/redo (línea afectada) y tras
+        filtrar (reposicionar la activa al primer match).
         """
         target_widget = (self.get_line_widget(target)
                          if target is not None else None)
@@ -1410,25 +1440,80 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         (case-insensitive); el resto se colapsa (la fila reacciona a `visible`).
 
         Es una operación de vista: NO toca el documento ni la cadena de undo.
-        `include_parents` (títulos ancestros del match) y el reposicionamiento de
-        la línea activa se agregan en B2; el salto de navegación en B3.
+        Con `include_parents` se muestran además los títulos ancestros de cada
+        match (contexto). Si la línea activa queda filtrada, se reposiciona al
+        primer match visible. (El salto de navegación va en B3.)
         """
         needle = (filter_text or '').strip().lower()
         if not needle:
             self.clear_filter()
             return
         total = self.state_manager.get_total_lines()
+        matches = set()
         for i in range(total):
             md = self.state_manager.get_md_line(i)
-            match = md is not None and needle in md.md_text.lower()
-            self.state_manager.set_visibility(i, match)
-        Logger.info(f"MDDocumentEditor: Filtro aplicado ('{needle}')")
+            if md is not None and needle in md.md_text.lower():
+                matches.add(i)
+        visible = set(matches)
+        if include_parents:
+            for i in matches:
+                visible |= self._ancestor_titles(i)
+        for i in range(total):
+            self.state_manager.set_visibility(i, i in visible)
+        self._reposition_active_after_filter(visible)
+        # La lista filtrada arranca arriba (al colapsar filas el contenido se
+        # achica y el scroll quedaría en la base).
+        self._scroll_top_after_filter()
+        Logger.info(
+            f"MDDocumentEditor: Filtro aplicado ('{needle}', "
+            f"{len(matches)} matches, padres={include_parents})")
+
+    def _scroll_top_after_filter(self):
+        """
+        Lleva el scroll al tope tras filtrar, para resultados MÁS ALTOS que el
+        viewport (los más cortos ya quedan arriba por el espaciador inferior).
+        Diferido un frame para correr tras el reflow del layout.
+        """
+        Clock.schedule_once(lambda dt: setattr(self, 'scroll_y', 1.0), 0)
 
     def clear_filter(self):
         """Quita el filtro: todas las líneas vuelven a ser visibles."""
         for i in range(self.state_manager.get_total_lines()):
             self.state_manager.set_visibility(i, True)
         Logger.info("MDDocumentEditor: Filtro quitado")
+
+    def _ancestor_titles(self, index):
+        """
+        Índices de los títulos **ancestros** de la línea `index` (la cadena de
+        títulos contenedores de nivel decreciente hacia arriba). Si `index` es un
+        título, sólo sus ancestros (no él ni sus hermanos de igual nivel).
+        """
+        ancestors = set()
+        st = self.state_manager.get_state(index)
+        if st is not None and st.is_title():
+            level = st.get_title_level()  # buscar títulos de nivel MENOR arriba
+        else:
+            level = None                  # primer título contenedor (cualquier nivel)
+        ref = index
+        while True:
+            pred = None if level is None else (lambda lvl, L=level: lvl < L)
+            t = self.state_manager.find_title_index(ref, -1, pred)
+            if t is None:
+                break
+            ancestors.add(t)
+            level = self.state_manager.get_state(t).get_title_level()
+            ref = t
+        return ancestors
+
+    def _reposition_active_after_filter(self, visible):
+        """
+        Si la línea activa quedó filtrada (oculta), mueve la selección al primer
+        match visible (o a ninguna si no hay matches). Si sigue visible, no toca.
+        """
+        active = self.state_manager.get_active_index()
+        if active is not None and active in visible:
+            return
+        self._select_only(min(visible) if visible else None)
 
     # ========================================================================
     # EVENTOS DE TECLADO (Etapa II)

@@ -158,8 +158,21 @@ Matching por **substring case-insensitive**; ocultar = fila colapsada (alto 0 + 
 | Fase | Qué | Estado |
 |---|---|---|
 | B1 | Render de visibilidad (la fila reacciona a `visible`) + `apply_filter`/`clear_filter` con matching por substring | ✅ verificado en GUI |
-| B2 | `include_parents` (títulos ancestros del match) + reposicionar la línea activa al primer match | ⬜ próximo |
-| B3 | Navegación/selección saltan las líneas ocultas (`next_visible_index` — Codex + pytest) | ⬜ |
+| B2 | `include_parents` (títulos ancestros) + reposicionar la activa al primer match + scroll al tope + toggle padres en vivo | ✅ verificado en GUI |
+| B3 | Navegación/selección saltan las líneas ocultas (`next_visible_index` — Codex + pytest) | ⬜ próximo |
+
+**B2 — detalle:**
+- `_ancestor_titles(index)`: cadena de títulos contenedores de nivel decreciente
+  (usa `LineState.is_title()`/`get_title_level()` + `find_title_index`).
+- `_reposition_active_after_filter`: si la activa quedó filtrada, salta al primer
+  match (reusa `_select_only`, antes `_reselect_after_undo`).
+- **Scroll/anclado:** la lista filtrada arranca arriba. El ScrollView ancla al fondo
+  el contenido menor al viewport; se resolvió con un **espaciador inferior**
+  (`_bottom_spacer`) dentro de `_scroll_content` = [líneas, espaciador] que absorbe
+  el sobrante y empuja las líneas arriba (`_sync_bottom_spacer`). `doc_lines_layout`
+  sigue con SOLO filas (índices intactos). Bonus: documentos cortos también arriba.
+- **Toggle "incluir padres" en vivo (app):** `include_parents_toggle.state` bindeado a
+  `_on_include_parents_change`, que reaplica el filtro si está activo.
 
 **B1 — detalle:**
 - `MDDocumentLine`: bind `visible=_on_visible`; al filtrar colapsa (alto 0 + opacity 0),
