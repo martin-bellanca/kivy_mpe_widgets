@@ -1401,6 +1401,36 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             Logger.debug(f"MDDocumentEditor: Deactivated line {active_index}")
 
     # ========================================================================
+    # FILTRO (Inc 4 Parte B) — operación de VISTA, no del documento (sin undo)
+    # ========================================================================
+
+    def apply_filter(self, filter_text, include_parents=False):
+        """
+        Muestra sólo las líneas cuyo texto **contiene** `filter_text`
+        (case-insensitive); el resto se colapsa (la fila reacciona a `visible`).
+
+        Es una operación de vista: NO toca el documento ni la cadena de undo.
+        `include_parents` (títulos ancestros del match) y el reposicionamiento de
+        la línea activa se agregan en B2; el salto de navegación en B3.
+        """
+        needle = (filter_text or '').strip().lower()
+        if not needle:
+            self.clear_filter()
+            return
+        total = self.state_manager.get_total_lines()
+        for i in range(total):
+            md = self.state_manager.get_md_line(i)
+            match = md is not None and needle in md.md_text.lower()
+            self.state_manager.set_visibility(i, match)
+        Logger.info(f"MDDocumentEditor: Filtro aplicado ('{needle}')")
+
+    def clear_filter(self):
+        """Quita el filtro: todas las líneas vuelven a ser visibles."""
+        for i in range(self.state_manager.get_total_lines()):
+            self.state_manager.set_visibility(i, True)
+        Logger.info("MDDocumentEditor: Filtro quitado")
+
+    # ========================================================================
     # EVENTOS DE TECLADO (Etapa II)
     # ========================================================================
 

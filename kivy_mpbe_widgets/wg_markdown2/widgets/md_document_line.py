@@ -131,7 +131,8 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         # insertar/borrar/mover líneas, Inc 3c).
         self.line_state.bind(editing=self._on_editing,
                              on_type_changed=self._on_type_changed,
-                             index=self._on_state_index)
+                             index=self._on_state_index,
+                             visible=self._on_visible)
 
     def _on_state_index(self, line_state, value):
         """El índice de la fila sigue al del LineState (reindexado estructural)."""
@@ -147,7 +148,8 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         Window.unbind(on_key_down=self._on_key_down)
         self.line_state.unbind(editing=self._on_editing,
                                on_type_changed=self._on_type_changed,
-                               index=self._on_state_index)
+                               index=self._on_state_index,
+                               visible=self._on_visible)
 
     # ------------------------------------------------------- tipo de línea
     def _on_type_changed(self, line_state, index, old_type, new_type):
@@ -184,6 +186,11 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         - Editando 'overlay': max(label, input) (el input no se corta).
         - Editando 'below': label + input (entran los dos apilados).
         """
+        # Filtrada (Inc 4 B1): colapsada, ignora cambios de alto del label.
+        if self.line_state is not None and not self.line_state.visible:
+            self.height = 0
+            self._cell.height = 0
+            return
         h = self.label.height
         if (self.line_state is not None and self.line_state.editing
                 and self.editor is not None):
@@ -193,6 +200,20 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
                 h = max(self.label.height, self.editor.height)
         self.height = h
         self._cell.height = h
+
+    def _on_visible(self, line_state, value):
+        """
+        Filtro (Inc 4 B1): al filtrar (`visible=False`) la fila se colapsa
+        (alto 0 + opacity 0) y desaparece del BoxLayout; al mostrarse de nuevo
+        recupera su altura. Es una operación de VISTA, no del documento.
+        """
+        if value:
+            self.opacity = 1
+            self._apply_row_height()
+        else:
+            self.opacity = 0
+            self.height = 0
+            self._cell.height = 0
 
     # ------------------------------------------------------------ hover (Inc 1)
     def _hotlight_event(self, state, mp):

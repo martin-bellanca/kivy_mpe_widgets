@@ -149,8 +149,23 @@ En `kivy_mpbe_widgets/wg_markdown/md_recycleview_document_editor.py`:
 
 ## Parte B — Filtros
 
-A detallar antes de arrancar (el usuario lo revisa con más detalle). Groundwork ya
-presente en el StateManager: `set_visibility(index, visible)`, `get_visible_indices()`,
-`get_visible_lines_count()`, sets `_visible_indices` / `_filtered_indices`. Falta el
-"aplicar filtro en lote" + que el editor esconda/muestre filas, y el wiring del
-`FilterService` (nivel app) al StateManager V2.
+**Diseño (aprobado):** el filtro es una operación de **VISTA**, no del documento →
+**no** entra al undo. El app (barra `InputSearchOrFilter`) llama a
+`doc_editor.apply_filter(filter_text, include_parents)` / `clear_filter()` al togglear
+(esos métodos no existían; "FilterService" es un nombre heredado de V1, no hay tal clase).
+Matching por **substring case-insensitive**; ocultar = fila colapsada (alto 0 + opacity 0).
+
+| Fase | Qué | Estado |
+|---|---|---|
+| B1 | Render de visibilidad (la fila reacciona a `visible`) + `apply_filter`/`clear_filter` con matching por substring | ✅ verificado en GUI |
+| B2 | `include_parents` (títulos ancestros del match) + reposicionar la línea activa al primer match | ⬜ próximo |
+| B3 | Navegación/selección saltan las líneas ocultas (`next_visible_index` — Codex + pytest) | ⬜ |
+
+**B1 — detalle:**
+- `MDDocumentLine`: bind `visible=_on_visible`; al filtrar colapsa (alto 0 + opacity 0),
+  al mostrarse recupera altura. Guard en `_apply_row_height` (fila oculta ignora reflows).
+- `MDDocumentEditor.apply_filter(filter_text, include_parents=False)`: `set_visibility(i,
+  match)` por línea (substring). `clear_filter()`: todo visible. Sin undo.
+
+Groundwork del StateManager (ya existía): `set_visibility`, `get_visible_indices`,
+`get_visible_lines_count`, sets `_visible_indices`/`_filtered_indices`, `group`.
