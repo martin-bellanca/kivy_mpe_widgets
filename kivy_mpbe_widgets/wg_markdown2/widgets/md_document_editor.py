@@ -425,6 +425,16 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             self.activate_line(target)
             self._scroll_to_line(target)
 
+    def _apply_block(self, cmd):
+        """
+        Ejecuta y apila un comando de una acción de bloque (A2.3) y refresca los
+        labels. Las acciones de bloque son en visualización (sin edición), así que
+        no hace falta suprimir el auto-commit; el resync cubre el refresco de label
+        que `update_line_text` no hace cuando el tipo de línea no cambia.
+        """
+        self.undo_manager.execute(cmd)
+        self._resync_line_labels()
+
     @contextmanager
     def _suppress_commits(self):
         """
@@ -1039,12 +1049,14 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         if direction < 0:
             if lo == 0:
                 return False
-            self.state_manager.move_line(lo - 1, hi)  # borde sup → debajo del bloque
+            # borde sup → debajo del bloque (un paso de undo: MoveLinesCommand)
+            self._apply_block(MoveLinesCommand(self.state_manager, lo - 1, hi))
             shift = -1
         else:
             if hi == total - 1:
                 return False
-            self.state_manager.move_line(hi + 1, lo)  # borde inf → arriba del bloque
+            # borde inf → arriba del bloque
+            self._apply_block(MoveLinesCommand(self.state_manager, hi + 1, lo))
             shift = 1
 
         # Corrimiento lógico del bloque (el verde acompaña a los widgets solos)
@@ -1065,10 +1077,10 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         if not self._selected_set:
             return False
         lo = min(self._selected_set)
-        hi = max(self._selected_set)
-        # Borrar de abajo hacia arriba para no correr los índices bajo los pies
-        for i in range(hi, lo - 1, -1):
-            self.state_manager.remove_line(i)
+        # Un paso de undo: borrar todo el bloque (RemoveLinesCommand ordena los
+        # índices y captura el contenido para poder reinsertarlo).
+        self._apply_block(
+            RemoveLinesCommand(self.state_manager, sorted(self._selected_set)))
         self._selected_set = set()
         self._selection_anchor = None
         total = self.state_manager.get_total_lines()
@@ -1146,25 +1158,24 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             return False
 
         if len(self._selected_set) > 1:
-            # Reemplazar el bloque: borrar y pegar en su posición
+            # Reemplazar el bloque: borrar y pegar en su posición, en UN paso de
+            # undo (Macro: primero borra el bloque, luego inserta lo pegado en lo).
             lo = min(self._selected_set)
-            hi = max(self._selected_set)
-            for i in range(hi, lo - 1, -1):
-                self.state_manager.remove_line(i)
+            insert_at = lo
+            self._apply_block(MacroCommand([
+                RemoveLinesCommand(self.state_manager, sorted(self._selected_set)),
+                InsertLinesCommand(self.state_manager, lo, lines),
+            ]))
             # Las líneas borradas ya no existen: limpiar el set (sus índices
             # apuntarían a otras líneas y _select_block des-seleccionaría mal).
             self._selected_set = set()
-            insert_at = lo
         else:
             # Insertar debajo de la línea activa (o al final si no hay activa)
             active = self.state_manager.get_active_index()
             insert_at = (active + 1) if active is not None \
                 else self.state_manager.get_total_lines()
-
-        for offset, txt in enumerate(lines):
-            new_md_line = MDLine(txt, None, None)
-            new_md_line.update_type()
-            self.state_manager.insert_line(insert_at + offset, new_md_line)
+            self._apply_block(
+                InsertLinesCommand(self.state_manager, insert_at, lines))
 
         self._select_block(insert_at, insert_at + len(lines) - 1)
         return True
@@ -1312,10 +1323,8 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         hi = max(self._selected_set)
         texts = self._selection_texts()
         insert_at = hi + 1
-        for offset, txt in enumerate(texts):
-            new_md_line = MDLine(txt, None, None)
-            new_md_line.update_type()
-            self.state_manager.insert_line(insert_at + offset, new_md_line)
+        self._apply_block(
+            InsertLinesCommand(self.state_manager, insert_at, texts))
         self._select_block(insert_at, insert_at + len(texts) - 1)
         return True
 

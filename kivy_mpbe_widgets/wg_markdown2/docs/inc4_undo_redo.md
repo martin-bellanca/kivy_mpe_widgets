@@ -91,7 +91,8 @@ update_line_text(index: int, text: str) -> bool                   # rutea update
 | A1 | `core/undo_commands.py` (5 clases) + tests headless en `tests/` | **Codex** | 5/5 tests verdes (worktree `inc4-a1`) | ✅ |
 | A2.1 | Undo/Redo de **edición de texto** + `UndoManager` en el editor + wiring **Ctrl+Z/Y** (absorbe A3) | Modelo principal | ✅ verificado en GUI | ✅ |
 | A2.2 | **Estructural de edición**: Enter parte · Shift+Enter inserta arriba · Backspace/Delete unen | Modelo principal | ✅ verificado en GUI (ver A2.x) | ✅ |
-| A2.3 | **Bloque**: delete · mover · cortar/pegar · duplicar · indentar · transformar · toggle tarea | Modelo principal | GUI | ⬜ |
+| A2.3a | **Bloque estructural**: delete · cortar · pegar · duplicar · mover | Modelo principal | ✅ verificado en GUI | ✅ |
+| A2.3b | **Bloque de texto**: indentar · transformar (tarea/lista) · toggle tarea (línea y bloque) | Modelo principal | GUI | ⬜ próximo |
 | A2.x | **Fix selección post-undo/redo**: re-seleccionar la línea afectada por el comando (activa siempre válida) | Modelo principal | ✅ verificado en GUI | ✅ |
 
 **A2.2 — detalle de implementación:**
