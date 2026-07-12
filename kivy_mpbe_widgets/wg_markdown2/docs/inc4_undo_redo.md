@@ -92,7 +92,13 @@ update_line_text(index: int, text: str) -> bool                   # rutea update
 | A2.1 | Undo/Redo de **edición de texto** + `UndoManager` en el editor + wiring **Ctrl+Z/Y** (absorbe A3) | Modelo principal | ✅ verificado en GUI | ✅ |
 | A2.2 | **Estructural de edición**: Enter parte · Shift+Enter inserta arriba · Backspace/Delete unen | Modelo principal | ✅ verificado en GUI (ver A2.x) | ✅ |
 | A2.3a | **Bloque estructural**: delete · cortar · pegar · duplicar · mover | Modelo principal | ✅ verificado en GUI | ✅ |
-| A2.3b | **Bloque de texto**: indentar · transformar (tarea/lista) · toggle tarea (línea y bloque) | Modelo principal | GUI | ⬜ próximo |
+| A2.3b | **Bloque de texto**: indentar · transformar (tarea/lista) · toggle tarea (línea y bloque) | Modelo principal | ✅ verificado en GUI | ✅ |
+
+> **Parte A (Undo/Redo) COMPLETA.** Toda mutación de texto/estructura del usuario
+> entra a la cadena de undo. Helpers: `_apply_undo` (undo/redo + labels + re-selección
+> de la línea afectada), `_apply_block` (execute + labels para acciones de bloque),
+> `_apply_text_changes` (Macro de TextModified para acciones de texto de bloque),
+> `_suppress_commits` (op estructural en edición). Sigue la **Parte B (Filtros)**.
 | A2.x | **Fix selección post-undo/redo**: re-seleccionar la línea afectada por el comando (activa siempre válida) | Modelo principal | ✅ verificado en GUI | ✅ |
 
 **A2.2 — detalle de implementación:**

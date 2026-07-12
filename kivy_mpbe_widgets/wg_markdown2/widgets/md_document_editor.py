@@ -435,6 +435,25 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         self.undo_manager.execute(cmd)
         self._resync_line_labels()
 
+    def _apply_text_changes(self, changes):
+        """
+        Aplica una lista de cambios de texto `[(index, new_text), ...]` como UN
+        paso de undo (MacroCommand de TextModifiedCommand), ignorando los que no
+        cambian o son None. Para las acciones de bloque de texto (indentar,
+        transformar, toggle tarea). Devuelve True si hubo al menos un cambio.
+        """
+        cmds = []
+        for index, new_text in changes:
+            md = self.state_manager.get_md_line(index)
+            if md is None or new_text is None or md.md_text == new_text:
+                continue
+            cmds.append(
+                TextModifiedCommand(self.state_manager, index, md.md_text, new_text))
+        if not cmds:
+            return False
+        self._apply_block(MacroCommand(cmds))
+        return True
+
     @contextmanager
     def _suppress_commits(self):
         """
@@ -1192,22 +1211,15 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         if not self._selected_set:
             return False
         unit = self._INDENT_UNIT
+        changes = []
         for i in sorted(self._selected_set):
             md = self.state_manager.get_md_line(i)
             if md is None:
                 continue
             text = md.md_text
-            if delta > 0:
-                new_text = unit + text
-            else:
-                new_text = self._outdent(text, len(unit))
-            if new_text == text:
-                continue
-            self.state_manager.update_line_text(i, new_text)
-            # update_line_text no toca el label si el tipo no cambió → refrescar
-            w = self.get_line_widget(i)
-            if w is not None:
-                w.label.md_text = new_text
+            new_text = (unit + text) if delta > 0 else self._outdent(text, len(unit))
+            changes.append((i, new_text))
+        self._apply_text_changes(changes)  # un paso de undo
         return True
 
     @staticmethod
@@ -1234,38 +1246,40 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         m = self._BOX_RE.search(md.md_text) if md is not None else None
         return bool(m) and md.md_text[m.start() + 1] in 'xX'
 
-    def _set_task_checked(self, index: int, checked: bool):
+    def _task_checked_text(self, index: int, checked: bool):
+        """
+        Texto de la línea `index` con su checkbox puesto en `checked`
+        (`[x]`/`[ ]`), o None si la línea no tiene checkbox. No muta (solo computa).
+        """
         md = self.state_manager.get_md_line(index)
         if md is None:
-            return
+            return None
         m = self._BOX_RE.search(md.md_text)
         if not m:
-            return
+            return None
         box = '[x]' if checked else '[ ]'
-        new_text = md.md_text[:m.start()] + box + md.md_text[m.end():]
-        self.state_manager.update_line_text(index, new_text)
-        w = self.get_line_widget(index)
-        if w is not None:
-            w.label.md_text = new_text
+        return md.md_text[:m.start()] + box + md.md_text[m.end():]
 
     def toggle_task_line(self, index: int) -> bool:
-        """Togglea el checkbox de una línea de tarea (Ctrl+Click)."""
+        """Togglea el checkbox de una línea de tarea (Ctrl+Click). Un paso de undo."""
         if not self._is_task_line(index):
             return False
-        self._set_task_checked(index, not self._is_task_checked(index))
+        new_text = self._task_checked_text(index, not self._is_task_checked(index))
+        self._apply_text_changes([(index, new_text)])
         return True
 
     def toggle_task_block(self) -> bool:
         """
-        Ctrl+Espacio en visualización: togglea las tareas del bloque. Si todas
-        están marcadas → las desmarca; si hay alguna sin marcar → marca todas.
+        Ctrl+Espacio en visualización: togglea las tareas del bloque (un paso de
+        undo). Si todas están marcadas → las desmarca; si hay alguna sin marcar →
+        marca todas.
         """
         tasks = [i for i in sorted(self._selected_set) if self._is_task_line(i)]
         if not tasks:
             return False
         check = not all(self._is_task_checked(i) for i in tasks)
-        for i in tasks:
-            self._set_task_checked(i, check)
+        self._apply_text_changes(
+            [(i, self._task_checked_text(i, check)) for i in tasks])
         return True
 
     # -------------------------------------- transformar a tarea/lista (3e.8)
@@ -1302,18 +1316,15 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         is_type = self._is_task_line if target == 'task' else self._is_list_line
         make_plain = all(is_type(i) for i in lines)
         prefix = '- [ ] ' if target == 'task' else '- '
+        changes = []
         for i in lines:
             md = self.state_manager.get_md_line(i)
             if md is None:
                 continue
             indent, content = self._split_marker(md.md_text)
             new_text = indent + ('' if make_plain else prefix) + content
-            if new_text == md.md_text:
-                continue
-            self.state_manager.update_line_text(i, new_text)
-            w = self.get_line_widget(i)
-            if w is not None:
-                w.label.md_text = new_text
+            changes.append((i, new_text))
+        self._apply_text_changes(changes)  # un paso de undo
         return True
 
     def duplicate_selection(self) -> bool:
