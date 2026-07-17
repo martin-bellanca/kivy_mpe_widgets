@@ -934,14 +934,17 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             self.state_manager.select_line(i, multi=True)
 
     def extend_selection(self, direction: int) -> bool:
-        """Extiende la selección contigua con Shift+↑↓ (mueve el extremo ±1)."""
+        """
+        Extiende la selección contigua con Shift+↑↓: mueve el extremo activo a la
+        siguiente línea VISIBLE (saltea las ocultas por el filtro, Inc 4 B3). El
+        rango contiguo puede incluir ocultas en el medio (quedan colapsadas).
+        """
         active = self.state_manager.get_active_index()
         if active is None:
             return False
-        total = self.state_manager.get_total_lines()
-        new_active = active + direction
-        if not (0 <= new_active < total):
-            return False  # borde del documento
+        new_active = self.state_manager.next_visible_index(active, direction)
+        if new_active is None or new_active == active:
+            return False  # borde: no hay más líneas visibles en esa dirección
         return self.extend_selection_to(new_active)
 
     def extend_selection_to(self, target: int) -> bool:
@@ -1075,6 +1078,8 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         """
         if index is None:
             return False
+        if self._is_filtered():
+            return False  # con filtro activo mover se deshabilita (Inc 4 B3)
         target = index + delta
         total = self.state_manager.get_total_lines()
         if not (0 <= target < total):
@@ -1092,6 +1097,8 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         """
         if not self._selected_set:
             return False
+        if self._is_filtered():
+            return False  # con filtro activo mover el bloque se deshabilita (B3)
         lo = min(self._selected_set)
         hi = max(self._selected_set)
         total = self.state_manager.get_total_lines()
@@ -1406,7 +1413,8 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
                 predicate = lambda lvl: lvl == ref
             else:  # 'parent': primer título de nivel menor (más arriba en jerarquía)
                 predicate = lambda lvl: 0 < lvl < ref
-        target = self.state_manager.find_title_index(active, direction, predicate)
+        target = self.state_manager.find_title_index(
+            active, direction, predicate, visible_only=True)
         if target is None:
             return False
         slide = 'down' if direction > 0 else 'up'
@@ -1481,6 +1489,11 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         for i in range(self.state_manager.get_total_lines()):
             self.state_manager.set_visibility(i, True)
         Logger.info("MDDocumentEditor: Filtro quitado")
+
+    def _is_filtered(self) -> bool:
+        """True si hay un filtro activo (alguna línea oculta)."""
+        return (self.state_manager.get_visible_lines_count()
+                < self.state_manager.get_total_lines())
 
     def _ancestor_titles(self, index):
         """

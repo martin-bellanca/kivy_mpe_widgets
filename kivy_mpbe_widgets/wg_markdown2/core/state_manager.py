@@ -387,18 +387,22 @@ class DocumentStateManager(EventDispatcher):
         return len(self._line_states)
 
     # ------------------------------------------------------------ títulos (3d)
-    def find_title_index(self, from_index, direction, predicate=None):
+    def find_title_index(self, from_index, direction, predicate=None,
+                         visible_only=False):
         """
         Escanea `_line_states` desde `from_index` en `direction` (±1) y devuelve
         el índice del primer título que cumple `predicate(level)` (o cualquier
-        título si predicate es None). None si no hay.
+        título si predicate es None). Con `visible_only=True` saltea los títulos
+        ocultos por el filtro (Inc 4 B3). None si no hay.
         """
         if from_index is None:
             from_index = -1 if direction > 0 else len(self._line_states)
         i = from_index + direction
         while 0 <= i < len(self._line_states):
             st = self._line_states[i]
-            if st.is_title() and (predicate is None or predicate(st.get_title_level())):
+            if (st.is_title()
+                    and (predicate is None or predicate(st.get_title_level()))
+                    and (not visible_only or st.visible)):
                 return i
             i += direction
         return None

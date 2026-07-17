@@ -174,12 +174,15 @@ Matching por **substring case-insensitive**; ocultar = fila colapsada (alto 0 + 
 - **Nota Codex:** el helper iba a delegarse a Codex, pero se agotó la cuota OpenAI
   (usage limit); se hizo con el modelo principal + tests propios.
 
-> **Limitación conocida (con filtro activo):** la **navegación simple** (↑/↓,
-> PageUp/Down, Ctrl+Home/End) salta las líneas ocultas, pero **Shift+↑↓** (extender
-> selección), **Ctrl+↑↓ / Ctrl+Shift+↑↓ / Alt+Shift+↑↓** (navegar títulos) y
-> **Alt+↑↓** (mover bloque) **todavía no** las saltean. Son casos de borde poco
-> usuales estando filtrado; quedan como retoque futuro (mismo patrón:
-> `next_visible_index` en el StateManager + cablearlos).
+**B3.x — retoque de navegación con filtro (✅):** cerrada la limitación anterior.
+Con filtro activo:
+- **Navegar títulos** (Ctrl+↑↓, Ctrl+Shift+↑↓, Alt+Shift+↑↓): `find_title_index`
+  acepta `visible_only=True` (lo pasa `_go_to_title`) → salta los títulos ocultos.
+- **Extender selección** (Shift+↑↓): el extremo activo salta a la siguiente línea
+  visible (`next_visible_index`); el rango contiguo puede incluir ocultas en el medio.
+- **Mover** (Alt+↑↓, bloque y línea): **deshabilitado** con filtro activo
+  (`_is_filtered()` → no-op), porque "saltar ocultas" al mover reordenaría el
+  contenido oculto de forma impredecible (decisión: opción (a)).
 
 **B2 — detalle:**
 - `_ancestor_titles(index)`: cadena de títulos contenedores de nivel decreciente
