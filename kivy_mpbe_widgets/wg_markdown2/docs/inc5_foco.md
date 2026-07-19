@@ -61,7 +61,7 @@ especiales 8→9. (Reflejar en `HANDOFF.md` al documentar.)
 
 | Fase | Qué | Verificación |
 |---|---|---|
-| **F1** | Coordinador de foco base: el editor expone `deactivate_keyboard()` + marco de foco; gana foco (click/Tab) → `_kbd_active=True`. Coordinador en el app bindea el foco del **árbol** y del **input de filtro** → apagan el editor. | Click en filtro/árbol → el editor pierde marco y las flechas se apagan; click en línea → vuelve. Editar + Escape → flechas siguen. |
+| **F1** ✅ | Coordinador de foco base: el editor expone `deactivate_keyboard()` + marco de foco; gana foco (click/Tab) → `_kbd_active=True`. Coordinador en el app bindea el foco de **todos** los focusables (input de filtro + toggles/botones, árbol, lista) → apagan el editor. | ✅ verificado en GUI |
 | **F2** | Cadena de Tab explícita (`focus_next`/`focus_previous`) en el orden pedido; Tab en editor: indenta si hay bloque, si no mueve foco. | Tab cicla en orden; Shift+Tab al revés. |
 | **F3** | Navegación por teclado de la **lista de archivos** (en el widget `FileListView`): flechas + Enter + marco de foco. | Con foco en la lista, flechas/Enter andan. |
 | **F4** | Handler global a nivel Window (nuevo): Ctrl+Tab→editor, Ctrl+N/O/H, Ctrl+F, Ctrl+P. Coordinado con el handler del editor. | Cada atajo desde cualquier panel. |

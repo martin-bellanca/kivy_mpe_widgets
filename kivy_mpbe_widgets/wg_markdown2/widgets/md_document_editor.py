@@ -32,6 +32,7 @@ from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.widget import Widget
+from kivy.graphics import Color, Line
 
 # Importar ThemableBehavior
 from kivy_mpbe_widgets.theming import ThemableBehavior
@@ -230,6 +231,20 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         self._kbd_active = False
         Window.bind(on_key_down=self._on_window_key_down)
 
+        # Foco (Inc 5 F1): el editor comparte FocusBehavior de Kivy con los paneles
+        # (un solo foco a la vez). Al GANAR foco (click en una línea / Tab) activa
+        # su teclado y muestra el marco de foco. NO se apaga al PERDER foco: editar
+        # pasa el foco al input inline y Escape no re-enfoca el editor, y el teclado
+        # a nivel Window debe seguir vivo. El apagado lo dispara el coordinador de
+        # la app (`deactivate_keyboard`) cuando otro panel toma el foco.
+        self.bind(focus=self._on_focus_gained)
+        with self.canvas.after:
+            self._focus_color = Color(rgba=(0, 0, 0, 0))
+            self._focus_frame = Line(
+                width=1.5,
+                rectangle=(self.x, self.y, self.width, self.height))
+        self.bind(pos=self._update_focus_frame, size=self._update_focus_frame)
+
         Logger.info("MDDocumentEditor: Initialized")
 
 
@@ -238,6 +253,38 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
     # ==========================================================================
     # CORE: Gestión de Documento
     # ==========================================================================
+
+    # ========================================================================
+    # FOCO (Inc 5 F1)
+    # ========================================================================
+
+    # Color del marco de foco del editor (naranja acento).
+    _FOCUS_RGBA = (0.8, 0.4, 0.2, 1)
+
+    def _on_focus_gained(self, instance, value):
+        """
+        El editor ganó/perdió el foco de Kivy. Sólo reacciona al GANARLO: activa el
+        teclado y muestra el marco. Al perderlo NO se apaga (editar pasa el foco al
+        input inline y el teclado a nivel Window debe seguir vivo); el apagado lo
+        hace `deactivate_keyboard` desde el coordinador de la app.
+        """
+        if value and hasattr(self, '_focus_color'):
+            self._kbd_active = True
+            self._focus_color.rgba = self._FOCUS_RGBA
+
+    def deactivate_keyboard(self):
+        """
+        Apaga el teclado del editor y oculta su marco de foco. Lo llama el
+        coordinador de foco de la app cuando otro panel toma el foco (Inc 5 F1).
+        """
+        self._kbd_active = False
+        if hasattr(self, '_focus_color'):
+            self._focus_color.rgba = (0, 0, 0, 0)
+
+    def _update_focus_frame(self, *args):
+        """Reubica el marco de foco al mover/redimensionar el editor."""
+        if hasattr(self, '_focus_frame'):
+            self._focus_frame.rectangle = (self.x, self.y, self.width, self.height)
 
     def _sync_bottom_spacer(self, *args):
         """
