@@ -1,0 +1,96 @@
+# Inc 5 — Control del foco de la App (doc vivo de seguimiento)
+
+**Estado:** diseño aprobado (Propuesta 2). **F1 pendiente de codificar** (relevamiento
+hecho). **Última actualización:** 2026-07-19.
+
+Objetivo: coordinar el foco entre los paneles (árbol de carpetas, lista de archivos,
+editor) y la barra de filtro, de modo que **solo un panel responda al teclado a la vez**,
+con navegación por Tab y atajos globales.
+
+---
+
+## Propuesta adoptada (Propuesta 2)
+
+- **Tab** navega entre widgets en orden:
+  `editor → barra de filtro (btn padres → text input → btn filtrar → btn buscar) →
+  árbol de directorios → lista de archivos` (y vuelve).
+- **En el editor, Tab indenta si hay bloque seleccionado; si no, mueve el foco**
+  (el handler de indent ya está gateado por `self._selected_set`, así que el conflicto
+  es chico). Ídem Shift+Tab (desindenta / foco previo).
+- **Ctrl+Tab → siempre al editor.**
+- **Atajos globales** (a nivel Window, el app hoy NO tiene ninguno):
+  - **Ctrl+N / Ctrl+O / Ctrl+H** → nuevo proyecto / abrir / ayuda (sacados del Tab).
+  - **Ctrl+F** → aplica/saca el filtro.
+  - **Ctrl+P** → muestra/esconde los títulos padre.
+  - **Ctrl+B** → aplica la búsqueda → **DIFERIDO al nuevo Inc 6** (la búsqueda no está
+    implementada; `_on_search_event` es un TODO).
+- **Sacar de la UI los 3 botones de debug** (`build_debug_buttons`: btn_mdline1,
+  btn_mdline, btn_mdtitle).
+
+**Sin conflictos de atajos:** el editor usa Ctrl+C/X/V/D/Z/Y/T/L/Espacio/Home/End/↑↓;
+los nuevos (N/O/H/F/P/B) no chocan. (La Propuesta 1 chocaba en Ctrl+D y Ctrl+L.)
+
+### Reordenamiento del roadmap (por diferir Búsqueda)
+Búsqueda pasa a ser el **nuevo Inc 6**; se corren: reciclado 6→7, deuda 7→8,
+especiales 8→9. (Reflejar en `HANDOFF.md` al documentar.)
+
+---
+
+## Hallazgos del relevamiento (clave para F1)
+
+- El proyecto tiene su sistema de foco en `kivy_mpbe_widgets/base_widgets.py`:
+  **`FocusedWidget(FocusBehavior, ThemeWidget)`** con `actual_focus` (global) y
+  `focus_next`/`focus_previous`. `FrameFocused` agrega el marco de foco (`GFocus`).
+  El árbol (`FileTreePanel(FrameFocused)`) y la barra de filtro lo usan.
+- El **editor `MDDocumentEditor` también hereda `FocusBehavior` de Kivy** → comparte el
+  mismo mecanismo de foco. **Kivy permite un solo foco a la vez** → cuando otro panel
+  gana foco, el editor se des-enfoca solo (coordinación casi gratis).
+- Hoy `_kbd_active` se prende al activar línea (`activate_line`, `extend_selection_to`,
+  `_on_line_edit_move_line`) y **nunca se apaga** salvo en `populate_md_lines`. El editor
+  NO usa su `focus` de Kivy para el teclado; todo va por el handler a nivel Window
+  (`_on_window_key_down`), gateado por `_kbd_active` y `not _is_editing()`.
+- Hay un Tab-traversal **comentado** en `base_widgets.py` (keycode 9 →
+  `get_focus_next()/previous()` → `ne.focus=True`) — referencia para F2.
+- La **lista de archivos** (`FileListView`, `wg_lists/`) probablemente **no** tiene
+  navegación por teclado (hay un `keyboard_on_key_down` comentado). El usuario pidió
+  agregarla en el código del widget (F3).
+
+---
+
+## Plan por fases
+
+| Fase | Qué | Verificación |
+|---|---|---|
+| **F1** | Coordinador de foco base: el editor expone `deactivate_keyboard()` + marco de foco; gana foco (click/Tab) → `_kbd_active=True`. Coordinador en el app bindea el foco del **árbol** y del **input de filtro** → apagan el editor. | Click en filtro/árbol → el editor pierde marco y las flechas se apagan; click en línea → vuelve. Editar + Escape → flechas siguen. |
+| **F2** | Cadena de Tab explícita (`focus_next`/`focus_previous`) en el orden pedido; Tab en editor: indenta si hay bloque, si no mueve foco. | Tab cicla en orden; Shift+Tab al revés. |
+| **F3** | Navegación por teclado de la **lista de archivos** (en el widget `FileListView`): flechas + Enter + marco de foco. | Con foco en la lista, flechas/Enter andan. |
+| **F4** | Handler global a nivel Window (nuevo): Ctrl+Tab→editor, Ctrl+N/O/H, Ctrl+F, Ctrl+P. Coordinado con el handler del editor. | Cada atajo desde cualquier panel. |
+| **F5** | Limpieza: sacar botones de proyecto del Tab (`is_focusable=False`), borrar los 3 de debug, actualizar `HANDOFF.md` (roadmap corrido). | UI limpia. |
+
+---
+
+## F1 — diseño detallado (LO PRÓXIMO A CODIFICAR)
+
+**Editor** (`widgets/md_document_editor.py`):
+1. Bindear `self.focus` (Kivy) → al **ganar** foco: `_kbd_active=True` + mostrar marco.
+2. Método `deactivate_keyboard()`: `_kbd_active=False` + ocultar marco. Lo llama el
+   coordinador.
+3. Marco de foco visual (borde) cuando el editor está activo.
+
+**App** (`kv_markdown_editor/kv_markdown_editor_main_rv_v2.py`):
+4. Bindear el `focus` del **árbol** y del **input de filtro** → al ganar foco, llamar
+   `editor.deactivate_keyboard()`. (La lista se suma en F3.)
+
+**Clave / por qué así (no `_kbd_active = self.focus` directo):** al editar, el foco pasa
+al `TextInput` inline; al salir con Escape no queda ningún widget con foco → si
+`_kbd_active` siguiera al foco, las flechas se romperían tras Escape (bug ya resuelto en
+el pasado). Bindeando **solo los otros paneles** para apagar, la edición no se afecta.
+NO bindear el input inline del editor (es "parte del editor").
+
+---
+
+## Notas de entorno (para delegación/tests)
+- **Codex sin cuota** (OpenAI usage limit) hasta ~**2026-08-05**. Hasta entonces, hacer
+  con el modelo principal o el subagente `implementador` (Sonnet).
+- **`pytest` NO está en el venv `.env314`.** Los tests headless se corren con un runner
+  propio: importar el módulo de test y llamar cada `test_*` (ver cómo se hizo en A1/B3).
