@@ -1594,6 +1594,17 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
     _K_T, _K_L = 116, 108             # transformar a tarea / lista (con Ctrl)
     _K_Z, _K_Y = 122, 121             # deshacer / rehacer (con Ctrl)
 
+    def keyboard_on_key_down(self, window, keycode, text, modifiers):
+        """
+        El editor tiene foco de Kivy: Tab lo maneja el handler a nivel Window
+        (`_on_window_key_down`), que funciona con o sin foco (p. ej. tras salir de
+        edición con Escape). Se consume Tab acá para que `FocusBehavior` NO mueva
+        el foco además (evita el doble efecto). El resto va al comportamiento base.
+        """
+        if keycode[0] == self._K_TAB:
+            return True
+        return super().keyboard_on_key_down(window, keycode, text, modifiers)
+
     def _is_editing(self) -> bool:
         """True si la línea activa está en modo edición."""
         idx = self.state_manager.get_active_index()
@@ -1681,9 +1692,19 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             return self.paste_clipboard()         # Ctrl+V (3e.4)
         elif key == self._K_D and 'ctrl' in mods and self._selected_set:
             return self.duplicate_selection()     # Ctrl+D (3e.5)
-        elif key == self._K_TAB and self._selected_set:
-            # Tab indenta / Shift+Tab desindenta el bloque (3e.6)
-            return self.indent_selection(-1 if 'shift' in mods else 1)
+        elif key == self._K_TAB:
+            if len(self._selected_set) > 1:
+                # Con bloque (selección MÚLTIPLE): Tab indenta / Shift+Tab
+                # desindenta (3e.6). La línea activa sola NO cuenta como bloque.
+                return self.indent_selection(-1 if 'shift' in mods else 1)
+            # Sin bloque (línea activa sola o nada): mover el foco al siguiente/
+            # anterior de la cadena (F2). Va a nivel Window para funcionar con o
+            # sin foco de Kivy (por eso no en FocusBehavior).
+            target = self.focus_previous if 'shift' in mods else self.focus_next
+            if target is not None and hasattr(target, 'focus'):
+                self.deactivate_keyboard()
+                target.focus = True
+            return True
         elif key == self._K_SPACE and 'ctrl' in mods and self._selected_set:
             # Ctrl+Espacio togglea las tareas del bloque (3e.7)
             return self.toggle_task_block()

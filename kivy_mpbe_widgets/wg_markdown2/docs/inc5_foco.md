@@ -62,7 +62,7 @@ especiales 8→9. (Reflejar en `HANDOFF.md` al documentar.)
 | Fase | Qué | Verificación |
 |---|---|---|
 | **F1** ✅ | Coordinador de foco base: el editor expone `deactivate_keyboard()` + marco de foco; gana foco (click/Tab) → `_kbd_active=True`. Coordinador en el app bindea el foco de **todos** los focusables (input de filtro + toggles/botones, árbol, lista) → apagan el editor. | ✅ verificado en GUI |
-| **F2** | Cadena de Tab explícita (`focus_next`/`focus_previous`) en el orden pedido; Tab en editor: indenta si hay bloque, si no mueve foco. | Tab cicla en orden; Shift+Tab al revés. |
+| **F2** ✅ | Cadena de Tab `focus_next`/`focus_previous`: **editor → input filtro → árbol → lista** (wrap). Toggles/buscar NO son focusables (ToggleIcon/ClickIcon sin FocusBehavior) → fuera del Tab, se usan por mouse/atajos. Tab en editor: indenta si hay bloque **múltiple** (línea activa sola NO cuenta), si no mueve foco (a nivel Window, anda con o sin foco de Kivy). `keyboard_on_key_down` consume Tab para evitar doble efecto. `write_tab=False` en el input. | ✅ verificado en GUI |
 | **F3** | Navegación por teclado de la **lista de archivos** (en el widget `FileListView`): flechas + Enter + marco de foco. | Con foco en la lista, flechas/Enter andan. |
 | **F4** | Handler global a nivel Window (nuevo): Ctrl+Tab→editor, Ctrl+N/O/H, Ctrl+F, Ctrl+P. Coordinado con el handler del editor. | Cada atajo desde cualquier panel. |
 | **F5** | Limpieza: sacar botones de proyecto del Tab (`is_focusable=False`), borrar los 3 de debug, actualizar `HANDOFF.md` (roadmap corrido). | UI limpia. |
