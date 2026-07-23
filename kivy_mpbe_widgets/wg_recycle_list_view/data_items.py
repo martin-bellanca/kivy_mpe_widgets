@@ -784,12 +784,14 @@ class FileItem(BaseItem, StartEditingEventDispatcher, FinishEditingEventDispatch
         self.folder = data['folder']  # Asigna la carpeta
         self.icon_name = data['icon_name']  # Asigna el icono
         self.icon_size = data['icon_size']  # Asigna el tamaño del icono
-        if data['show_btn_save']:  # and not self.btn_save
-            self.btn_save = ClickIcon(icon_name='content-save', icon_size=24, size_hint=(None, 1))
-            # self._ly_icon.add_widget(self.btn_save)
-            self.container.add_widget(self.btn_save)
-
-
+        if data['show_btn_save']:
+            # Sólo crear/agregar si el item aún no tiene el botón: refresh_view_attrs
+            # se ejecuta en CADA refresh de datos (y al reciclar el item), y sin este
+            # guard se acumulaban botones hasta tapar el renglón.
+            if not self.btn_save:
+                self.btn_save = ClickIcon(icon_name='content-save', icon_size=24, size_hint=(None, 1))
+                # self._ly_icon.add_widget(self.btn_save)
+                self.container.add_widget(self.btn_save)
         elif self.btn_save:
             # self._ly_icon.remove_widget(self.btn_save)
             self.container.remove_widget(self.btn_save)

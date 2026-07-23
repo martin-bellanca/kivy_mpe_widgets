@@ -128,6 +128,24 @@ estado. Actualizar al corregir o al descubrir nuevos.
   coordenadas de ventana; el stencil del ScrollView oculta el dibujo, pero el estado
   `hotlight` cambia). Se resuelve naturalmente con el reciclado (Inc 6).
 
+### ⬜ 14. El cursor de teclado de la lista de archivos usa la SELECCIÓN → **cursor propio**
+- **Dónde:** `wg_recycle_list_view/recycle_list_view.py` (`_move_selection_to`, Inc 5 F3).
+- **Qué:** la navegación con flechas mueve la **selección** real del item (verde) como si
+  fuera un cursor. Debería tener un **cursor propio**, visualmente distinto: un color
+  **más claro** que el de la selección y **sin ningún hot-icon** (renombrar/duplicar/
+  borrar/guardar). Hoy, como reusa la selección, hay que limpiar los botones del hotlight
+  a mano (`_clear_hotlight_buttons`) y el "cursor" se confunde con lo seleccionado.
+- **Acción:** agregar un estado `cursor` propio al item (flag en los datos + gráfico
+  claro), dejar la selección sólo para lo confirmado con Enter/click, y quitar los
+  workarounds que hoy compensan el solapamiento.
+
+### ✅ Abrir un archivo VACÍO reventaba (helpers_mpbe)
+- `MDDocument.load_doc` hacía `self._md_lines[0].num_line = 1` sin verificar que hubiera
+  líneas → `list index out of range` con cualquier archivo vacío; y el `except` repetía
+  la misma línea, enmascarando el error original.
+- **Fix:** guard `if self._md_lines:` y `except` que ya no re-explota (`return False`).
+  Verificado: vacío → abre con 0 líneas; normal → sin regresión; inexistente → False.
+
 ### ⬜ 12. `MDTableLabel` no es instanciable desde las filas → **portar label**
 - `md_labels.py`: su `__init__` sólo recibe `html_table` (no `md_text`) → `TypeError`
   al usarlo como los demás labels (verificado). Mientras tanto `WIDGETS_LABELS` mapea

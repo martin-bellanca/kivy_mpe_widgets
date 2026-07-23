@@ -371,61 +371,125 @@ class RecycleListView(FocusBehavior, ThemableBehavior, RecycleView, SelectItemEv
             self.on_scroll_event(self)  # Disparar el evento de scroll sobre el item en edicion
 
     def _on_keyboard_down(self, window, keycode, modifier, char, special_keys):
-        # print("RecycleListView->_on_keyboard_down Codigo de Teclas", keycode, modifier)
-        # print(f'   UID:{self.uid}')
-        # if RecycleListView.instace_focus == self and self.theme.level_render != 'high':
-        #     # print(f'RecycleListView._on_keyboard_down -> Instancia con Foco y nivel bajo')
-        #     if keycode == 273 and self._select_index < len(self.data)-1:  # Flecha Arriba
-        #         pass  # Desactivado por que deberia mover el hotlight y seleccion con la tecla return
-        #         # # print("Flecha Arriba")
-        #         # # sel = self._select_index + 1
-        #         # # Busca los items a preocesar
-        #         # usitem = None
-        #         # sitem = None
-        #         # for item in self.layout.children:  # busca el item a des seleccionar
-        #         #     if usitem:
-        #         #         sitem = item
-        #         #         break
-        #         #     if item.index == self._select_index:
-        #         #         usitem = item
-        #         #     aitem = item
-        #         # # Unselect Item
-        #         # if usitem:
-        #         #     self.unselect_item(usitem, self.data[self._select_index], usitem.center)
-        #         # # Select Item
-        #         # if sitem:
-        #         #     self.select_item(sitem, self.data[self._select_index-1], sitem.center)
-        #     elif keycode == 274:  # Flecha Abajo
-        #         pass  # Desactivado por que deberia mover el hotlight y seleccion con la tecla return
-        #         # # print("Flecha Abajo")
-        #         # # Busca los items a preocesar
-        #         # usitem = None
-        #         # sitem = None
-        #         # for item in self.layout.children:  # busca el item a des seleccionar
-        #         #     if item.index == self._select_index:
-        #         #         usitem = item
-        #         #         sitem = aitem
-        #         #         break
-        #         #     aitem = item
-        #         # # Unselect Item
-        #         # if usitem:
-        #         #     self.unselect_item(usitem, self.data[self._select_index], usitem.center)
-        #         # # Select Item
-        #         # if sitem:
-        #         #     self.select_item(sitem, self.data[self._select_index + 1], sitem.center)
-        #
-        #     return True
-        # # print("RecycleListView->_on_keyboard_down -> Sale")
-        # return False
-        pass
+        """
+        Navegación por teclado de la lista (Inc 5 F3).
 
+        Sólo actúa si la lista tiene el foco de Kivy (así no compite con el editor
+        ni con el input de un item en edición/renombrado, que se lleva el foco).
+
+        - ↑/↓: mueven la selección SIN abrir el archivo. La apertura la dispara
+          `select_item` vía SelectItemEventDispatcher, así que acá se mueve por
+          DATOS (`data[i]['selected']`), que además es a prueba del reciclado del
+          RecycleView (el item puede no estar realizado).
+        - Enter: abre (dispara el evento) el archivo seleccionado.
+
+        El mouse no cambia: un click sigue seleccionando y abriendo de una.
+        """
+        if not self.focus or not self.data:
+            return False
+        total = len(self.data)
+
+        if keycode in (273, 274):  # Flecha arriba / abajo
+            if self._select_index < 0:
+                new_index = 0 if keycode == 274 else total - 1
+            else:
+                delta = -1 if keycode == 273 else 1
+                new_index = max(0, min(self._select_index + delta, total - 1))
+            if new_index != self._select_index:
+                self._move_selection_to(new_index)
+            return True
+
+        if keycode in (13, 271):  # Enter / Enter del teclado numérico
+            if 0 <= self._select_index < total:
+                SelectItemEventDispatcher.do_something(
+                    self, self.data[self._select_index], self._select_index)
+            return True
+
+        return False
+
+    def _move_selection_to(self, index):
+        """
+        Mueve la selección visual al índice `index` SIN disparar la apertura
+        (Inc 5 F3). Se maneja por datos para que funcione aunque el item no esté
+        realizado; el widget realizado se re-vincula solo al refrescar.
+        """
+        if not (0 <= index < len(self.data)):
+            return
+        if 0 <= self._select_index < len(self.data):
+            old = self.data[self._select_index]
+            old['selected'] = False
+            if 'show_btn_save' in old:
+                old['show_btn_save'] = False
+        new = self.data[index]
+        new['selected'] = True
+        if 'show_btn_save' in new:
+            new['show_btn_save'] = True
+        self._select_index = index
+        self._item_selected = None  # lo repone refresh_view_attrs del item
+        # Limpiar los botones que dejó el hotlight del mouse: al refrescar, el
+        # RecycleView recicla los items y esos botones (instancias únicas) quedarían
+        # sobre una fila que ya muestra otro archivo.
+        self._clear_hotlight_buttons()
+        self.refresh_from_data()
+        self._scroll_to_index(index)  # mantener el item a la vista
+
+    def _scroll_to_index(self, index):
+        """
+        Scrollea lo mínimo necesario para que el item `index` quede visible
+        (Inc 5 F3). Se calcula a mano: `goto_view` del layout manager existe pero
+        no mueve el RecycleView. Asume alto de item uniforme (`default_size`).
+        """
+        n = len(self.data)
+        if n == 0:
+            return
+        item_h = None
+        default_size = getattr(self.layout, 'default_size', None)
+        if default_size:
+            item_h = default_size[1]
+        if not item_h:
+            item_h = self.layout.height / n
+        if not item_h:
+            return
+
+        content_h = self.layout.height or (n * item_h)
+        view_h = self.height
+        dist = content_h - view_h
+        if dist <= 0:  # entra todo: no hay scroll que mover
+            self.scroll_y = 1.0
+            return
+
+        # Offset visible medido desde el TOPE del contenido (scroll_y: 1=tope)
+        top_offset = (1.0 - self.scroll_y) * dist
+        item_top = index * item_h
+        item_bottom = item_top + item_h
+        if item_top < top_offset:            # se fue por arriba
+            top_offset = item_top
+        elif item_bottom > top_offset + view_h:  # se fue por abajo
+            top_offset = item_bottom - view_h
+        else:
+            return  # ya está visible: no tocar el scroll
+        self.scroll_y = max(0.0, min(1.0, 1.0 - top_offset / dist))
+
+    def _clear_hotlight_buttons(self):
+        """
+        Gancho: quita los botones de acción que el hotlight (mouse) haya dejado
+        sobre un item. La clase base no tiene botones; `FileListView` lo implementa.
+        """
+        pass
 
     # Funciones sobre items -------------------------------------------------------
     def select_item(self, item, data, touch_pos):
         # print(f'RecycleListView.select - {item.file_name} -------------------')
-        # desactiva items
-        # for dd in self.data:
-        #     dd['selected'] = False
+        # Limpiar una selección previa que haya quedado marcada SÓLO en los datos:
+        # si el item anterior no estaba realizado (p. ej. el cursor movido con las
+        # flechas y scrolleado fuera de vista), on_touch_up saltea su unselect_item
+        # (`if self._item_selected:`) y quedarían DOS items marcados (Inc 5 F3).
+        prev = self._select_index
+        if 0 <= prev < len(self.data) and prev != item.index:
+            prev_data = self.data[prev]
+            prev_data['selected'] = False
+            if 'show_btn_save' in prev_data:
+                prev_data['show_btn_save'] = False
         # Activa el nuevo item
         item.graphic_select.animate_select(True, touch_pos)
         # item.graphic_focus.animate_focus(True)
@@ -729,6 +793,19 @@ class FileListView(RecycleListView, StartEditingEventDispatcher, FinishEditingEv
             # self._item_hotlight = item
             # item._ly_icon.remove_widget(self.btn_duplicate)
         RecycleListView.on_hotlight_item(self, item, state)
+
+    def _clear_hotlight_buttons(self):
+        """
+        Quita los botones de acción (renombrar/duplicar/borrar) del item que tenga
+        el hotlight. Son instancias ÚNICAS de la lista: si quedan puestas cuando el
+        RecycleView recicla los items, aparecen sobre una fila que ya muestra otro
+        archivo (se ven "saltando al azar" al navegar con el teclado, Inc 5 F3).
+        """
+        if self._item_hotlight is not None:
+            self._hide_btn(self._item_hotlight, self.btn_rename)
+            self._hide_btn(self._item_hotlight, self.btn_duplicate)
+            self._hide_btn(self._item_hotlight, self.btn_delete)
+            self._item_hotlight = None
 
     def _save_file(self, file_name):
         # print(f'FileListView._save_file(file={file_name})')

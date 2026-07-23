@@ -63,7 +63,25 @@ especiales 8→9. (Reflejar en `HANDOFF.md` al documentar.)
 |---|---|---|
 | **F1** ✅ | Coordinador de foco base: el editor expone `deactivate_keyboard()` + marco de foco; gana foco (click/Tab) → `_kbd_active=True`. Coordinador en el app bindea el foco de **todos** los focusables (input de filtro + toggles/botones, árbol, lista) → apagan el editor. | ✅ verificado en GUI |
 | **F2** ✅ | Cadena de Tab `focus_next`/`focus_previous`: **editor → input filtro → árbol → lista** (wrap). Toggles/buscar NO son focusables (ToggleIcon/ClickIcon sin FocusBehavior) → fuera del Tab, se usan por mouse/atajos. Tab en editor: indenta si hay bloque **múltiple** (línea activa sola NO cuenta), si no mueve foco (a nivel Window, anda con o sin foco de Kivy). `keyboard_on_key_down` consume Tab para evitar doble efecto. `write_tab=False` en el input. | ✅ verificado en GUI |
-| **F3** | Navegación por teclado de la **lista de archivos** (en el widget `FileListView`): flechas + Enter + marco de foco. | Con foco en la lista, flechas/Enter andan. |
+| **F3** ✅ | Navegación por teclado de la **lista de archivos** (`RecycleListView._on_keyboard_down`): ↑/↓ mueven la selección **sin abrir** (por datos, a prueba del reciclado) + scroll propio; **Enter** abre. Gateado por `self.focus`. | ✅ verificado en GUI |
+
+**F3 — detalle:**
+- `_on_keyboard_down` (estaba vacío: `pass` + 47 líneas comentadas) + helpers
+  `_move_selection_to`, `_scroll_to_index` (cálculo propio: `goto_view` del layout
+  manager no mueve el RecycleView) y `_clear_hotlight_buttons`.
+- **3 bugs preexistentes** que la navegación por teclado destapó y se corrigieron:
+  1. `data_items.refresh_view_attrs` creaba y agregaba un `ClickIcon` de guardar en
+     CADA refresh (guard `and not self.btn_save` estaba comentado) → se acumulaban
+     botones hasta tapar el renglón.
+  2. Los botones de acción del hotlight son instancias ÚNICAS: al reciclar los items
+     quedaban sobre la fila equivocada (parecían "saltar al azar").
+  3. `on_touch_up` saltea `unselect_item` si el item previo no está realizado
+     (`if self._item_selected:`) → quedaba una selección fantasma en los datos.
+     Se limpia ahora en `select_item`.
+
+> **Pendiente (anotado en `hallazgos_pendientes.md` #14):** el cursor de teclado reusa
+> la **selección**; debería tener un **cursor propio** (color más claro que la selección
+> y sin hot-icons). Al separarlos se pueden quitar los workarounds actuales.
 | **F4** | Handler global a nivel Window (nuevo): Ctrl+Tab→editor, Ctrl+N/O/H, Ctrl+F, Ctrl+P. Coordinado con el handler del editor. | Cada atajo desde cualquier panel. |
 | **F5** | Limpieza: sacar botones de proyecto del Tab (`is_focusable=False`), borrar los 3 de debug, actualizar `HANDOFF.md` (roadmap corrido). | UI limpia. |
 
