@@ -89,3 +89,74 @@ Selección **contigua** (un bloque de líneas seguidas), para aplicarle acciones
 
 > El toggle de un bloque: si **todas** las tareas están marcadas, las desmarca;
 > si hay alguna sin marcar, las marca todas.
+
+---
+
+## Deshacer / rehacer
+
+| Tecla | Acción |
+|---|---|
+| Ctrl+Z | Deshacer (visualización) |
+| Ctrl+Y | Rehacer (visualización) |
+| Ctrl+Shift+Z | Deshacer — funciona también **editando**: sale de edición y deshace |
+| Ctrl+Shift+Y | Rehacer — ídem, editando |
+
+> **Editando**, Ctrl+Z / Ctrl+Y (sin Shift) actúan sobre el texto de la línea actual
+> (el deshacer fino nativo del cursor). Para deshacer a nivel documento hay que usar
+> **Ctrl+Shift+Z / Ctrl+Shift+Y**.
+
+---
+
+## Filtro
+
+| Tecla | Acción |
+|---|---|
+| Ctrl+F | Aplicar / quitar el filtro (con el texto ya escrito en el cuadro de búsqueda) |
+| Ctrl+P | Mostrar / ocultar los títulos **padre** de cada línea filtrada (contexto) |
+
+> El filtro es una operación de **vista**: no modifica el documento ni pasa por
+> deshacer/rehacer. Con el filtro activo, la navegación (↑/↓, Ctrl+↑↓, etc.)
+> saltea las líneas ocultas; **Alt+↑↓** (mover línea/bloque) queda deshabilitado.
+
+---
+
+## Foco entre paneles (Tab)
+
+| Tecla | Acción |
+|---|---|
+| Tab | Pasar al siguiente panel: **editor → filtro → árbol de carpetas → lista de archivos** (y vuelve al editor) |
+| Shift+Tab | Pasar al panel anterior (mismo orden, al revés) |
+| Ctrl+Tab | Ir directo al **editor**, desde cualquier panel |
+
+> **En el editor**, Tab indenta el bloque si hay una **selección múltiple**; si no
+> hay selección (o es de una sola línea), Tab pasa al siguiente panel en vez de
+> indentar. Shift+Tab desindenta / vuelve al panel anterior según el mismo criterio.
+
+---
+
+## Atajos globales de la aplicación
+
+Funcionan desde **cualquier** panel; al terminar, el foco vuelve al editor.
+
+| Tecla | Acción |
+|---|---|
+| Ctrl+O | Abrir proyecto |
+| Ctrl+B | Buscar *(próximamente)* |
+| Ctrl+N | Nuevo proyecto *(próximamente)* |
+| Ctrl+H | Ayuda *(próximamente)* |
+
+> Ctrl+F y Ctrl+P están en la sección **Filtro**, arriba.
+
+---
+
+## Lista de archivos
+
+Con el foco en la lista (Tab hasta llegar, o click):
+
+| Tecla | Acción |
+|---|---|
+| ↑ / ↓ | Mover la selección entre archivos, **sin abrirlos** |
+| Enter | Abrir el archivo seleccionado |
+
+> Con el mouse, un click selecciona **y** abre de una. Con teclado, las flechas
+> sólo mueven la selección; Enter confirma la apertura.
