@@ -1,7 +1,7 @@
 # Inc 5 — Control del foco de la App (doc vivo de seguimiento)
 
-**Estado:** diseño aprobado (Propuesta 2). **F1 pendiente de codificar** (relevamiento
-hecho). **Última actualización:** 2026-07-19.
+**Estado:** ✅ **COMPLETO** (F1–F5 hechos y verificados en GUI). **Última actualización:**
+2026-07-24. Sigue el **Inc 6 (Búsqueda)**.
 
 Objetivo: coordinar el foco entre los paneles (árbol de carpetas, lista de archivos,
 editor) y la barra de filtro, de modo que **solo un panel responda al teclado a la vez**,
@@ -64,6 +64,10 @@ especiales 8→9. (Reflejar en `HANDOFF.md` al documentar.)
 | **F1** ✅ | Coordinador de foco base: el editor expone `deactivate_keyboard()` + marco de foco; gana foco (click/Tab) → `_kbd_active=True`. Coordinador en el app bindea el foco de **todos** los focusables (input de filtro + toggles/botones, árbol, lista) → apagan el editor. | ✅ verificado en GUI |
 | **F2** ✅ | Cadena de Tab `focus_next`/`focus_previous`: **editor → input filtro → árbol → lista** (wrap). Toggles/buscar NO son focusables (ToggleIcon/ClickIcon sin FocusBehavior) → fuera del Tab, se usan por mouse/atajos. Tab en editor: indenta si hay bloque **múltiple** (línea activa sola NO cuenta), si no mueve foco (a nivel Window, anda con o sin foco de Kivy). `keyboard_on_key_down` consume Tab para evitar doble efecto. `write_tab=False` en el input. | ✅ verificado en GUI |
 | **F3** ✅ | Navegación por teclado de la **lista de archivos** (`RecycleListView._on_keyboard_down`): ↑/↓ mueven la selección **sin abrir** (por datos, a prueba del reciclado) + scroll propio; **Enter** abre. Gateado por `self.focus`. | ✅ verificado en GUI |
+| **F4** ✅ | Handler global a nivel Window en el app: Ctrl+Tab→editor, Ctrl+F (filtro), Ctrl+P (padres), Ctrl+O (abrir), Ctrl+B (búsqueda→Inc 6), Ctrl+N/Ctrl+H (stubs). Tras cada atajo el foco vuelve al editor (Tab sigue andando). El editor ignora Tab con Ctrl. | ✅ verificado en GUI |
+| **F5** ✅ | Limpieza: sacar botones de proyecto del Tab (`is_focusable=False`), borrar los 3 de debug (código + UI), actualizar `HANDOFF.md` (roadmap corrido: Búsqueda = nuevo Inc 6). | ✅ hecho |
+
+> **Inc 5 (Control del foco de la App) COMPLETO.** Sigue el **Inc 6 (Búsqueda)**.
 
 **F3 — detalle:**
 - `_on_keyboard_down` (estaba vacío: `pass` + 47 líneas comentadas) + helpers
@@ -78,11 +82,12 @@ especiales 8→9. (Reflejar en `HANDOFF.md` al documentar.)
   3. `on_touch_up` saltea `unselect_item` si el item previo no está realizado
      (`if self._item_selected:`) → quedaba una selección fantasma en los datos.
      Se limpia ahora en `select_item`.
+- De paso, se corrigió un bug de **`helpers_mpbe`**: abrir un archivo VACÍO reventaba
+  (`MDDocument.load_doc` indexaba `_md_lines[0]` sin verificar que hubiera líneas).
 
 > **Pendiente (anotado en `hallazgos_pendientes.md` #14):** el cursor de teclado reusa
 > la **selección**; debería tener un **cursor propio** (color más claro que la selección
 > y sin hot-icons). Al separarlos se pueden quitar los workarounds actuales.
-| **F4** ✅ | Handler global a nivel Window en el app: Ctrl+Tab→editor, Ctrl+F (filtro), Ctrl+P (padres), Ctrl+O (abrir), Ctrl+B (búsqueda→Inc 6), Ctrl+N/Ctrl+H (stubs). Tras cada atajo el foco vuelve al editor (Tab sigue andando). El editor ignora Tab con Ctrl. | ✅ verificado en GUI |
 
 **F4 — detalle:**
 - Handler `_on_window_key_down` en el app (antes no había ninguno a nivel Window).
@@ -95,11 +100,21 @@ especiales 8→9. (Reflejar en `HANDOFF.md` al documentar.)
   Ctrl+H → stubs `_on_new_prj`/`_on_help` (log de aviso), y se bindeó `on_click` de los
   botones de nuevo/ayuda a esos mismos handlers (antes no tenían acción). Ctrl+B dispara
   `on_search` (la búsqueda en sí es Inc 6).
-| **F5** | Limpieza: sacar botones de proyecto del Tab (`is_focusable=False`), borrar los 3 de debug, actualizar `HANDOFF.md` (roadmap corrido). | UI limpia. |
+
+**F5 — detalle:**
+- `ui_builder_v2.py`: se eliminó `build_debug_buttons()` y el parámetro
+  `include_debug_buttons` de `build_complete_ui()` (import `ClickButton` sin uso
+  también se sacó); los botones de proyecto (`btn_new_prj`/`btn_open_prj`/`btn_help`)
+  quedan `is_focusable = False` (se accionan por mouse o Ctrl+N/O/H, no por Tab).
+- App: se sacó el bind y los 3 handlers de debug (`_on_btn_mdline1_test`,
+  `_on_btn_mdline_test`, `_on_btn_mdtitle_test`) y la llamada con
+  `include_debug_buttons=True`.
+- `HANDOFF.md`: Inc 4 e Inc 5 marcados completos; roadmap reordenado (Búsqueda = Inc 6,
+  reciclado→7, deuda→8, especiales→9).
 
 ---
 
-## F1 — diseño detallado (LO PRÓXIMO A CODIFICAR)
+## F1 — diseño detallado (histórico, ya implementado)
 
 **Editor** (`widgets/md_document_editor.py`):
 1. Bindear `self.focus` (Kivy) → al **ganar** foco: `_kbd_active=True` + mostrar marco.
