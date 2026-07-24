@@ -1692,7 +1692,9 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             return self.paste_clipboard()         # Ctrl+V (3e.4)
         elif key == self._K_D and 'ctrl' in mods and self._selected_set:
             return self.duplicate_selection()     # Ctrl+D (3e.5)
-        elif key == self._K_TAB:
+        elif key == self._K_TAB and 'ctrl' not in mods:
+            # Ctrl+Tab NO es del editor: lo maneja el handler global de la app
+            # (va siempre al editor, Inc 5 F4). Acá sólo el Tab "pelado".
             if len(self._selected_set) > 1:
                 # Con bloque (selección MÚLTIPLE): Tab indenta / Shift+Tab
                 # desindenta (3e.6). La línea activa sola NO cuenta como bloque.

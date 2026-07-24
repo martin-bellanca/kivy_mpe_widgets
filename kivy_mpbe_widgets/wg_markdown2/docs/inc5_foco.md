@@ -82,7 +82,19 @@ especiales 8→9. (Reflejar en `HANDOFF.md` al documentar.)
 > **Pendiente (anotado en `hallazgos_pendientes.md` #14):** el cursor de teclado reusa
 > la **selección**; debería tener un **cursor propio** (color más claro que la selección
 > y sin hot-icons). Al separarlos se pueden quitar los workarounds actuales.
-| **F4** | Handler global a nivel Window (nuevo): Ctrl+Tab→editor, Ctrl+N/O/H, Ctrl+F, Ctrl+P. Coordinado con el handler del editor. | Cada atajo desde cualquier panel. |
+| **F4** ✅ | Handler global a nivel Window en el app: Ctrl+Tab→editor, Ctrl+F (filtro), Ctrl+P (padres), Ctrl+O (abrir), Ctrl+B (búsqueda→Inc 6), Ctrl+N/Ctrl+H (stubs). Tras cada atajo el foco vuelve al editor (Tab sigue andando). El editor ignora Tab con Ctrl. | ✅ verificado en GUI |
+
+**F4 — detalle:**
+- Handler `_on_window_key_down` en el app (antes no había ninguno a nivel Window).
+  Todos los atajos usan Ctrl; los toggles se accionan por el **widget** del toggle
+  (`filter_toggle`/`include_parents_toggle`), así el botón cambia de estado y dispara
+  sus handlers. Al terminar, `doc_editor.focus = True` (si no, se perdía el foco y el
+  Tab dejaba de funcionar).
+- Editor: el branch de Tab ignora `Ctrl` (`'ctrl' not in mods`) para no pisar Ctrl+Tab.
+- **Cableados aunque no estén implementados** (para que anden apenas existan): Ctrl+N /
+  Ctrl+H → stubs `_on_new_prj`/`_on_help` (log de aviso), y se bindeó `on_click` de los
+  botones de nuevo/ayuda a esos mismos handlers (antes no tenían acción). Ctrl+B dispara
+  `on_search` (la búsqueda en sí es Inc 6).
 | **F5** | Limpieza: sacar botones de proyecto del Tab (`is_focusable=False`), borrar los 3 de debug, actualizar `HANDOFF.md` (roadmap corrido). | UI limpia. |
 
 ---
