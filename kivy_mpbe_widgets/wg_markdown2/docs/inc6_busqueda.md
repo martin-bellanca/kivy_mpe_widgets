@@ -59,6 +59,14 @@ Cadena de Tab (Inc 5 F2) se extiende: **editor → filtro → búsqueda → árb
 (y vuelve). Hay que revisar/actualizar el coordinador de foco (F1) y los atajos F4
 que usaban `search_filter_bar` (Ctrl+F/Ctrl+P ahora contra `filter_bar`).
 
+### Case-sensitive en la búsqueda (agregado durante S2)
+`InputSearch` suma un tercer elemento: **`ToggleIcon` (`case_sensitive_toggle`,
+ícono `case-sensitive-alt` — el "Aa" clásico) antes del cuadro de texto**, con la
+propiedad `case_sensitive_state` ('toggled'/'untoggled'). Sólo agrega el control de
+UI en S2; S3/S4 deben leer este estado para decidir si el matching de búsqueda es
+case-sensitive o case-insensitive (el Filtro sigue siendo siempre case-insensitive,
+sin cambios).
+
 ### Ctrl+B / Ctrl+Shift+B — comportamiento por MODO
 - **Visualización**: selecciona (activa + scrollea) la próxima/anterior línea con
   coincidencia (wrap-around). Como el diseño original.
@@ -80,7 +88,7 @@ Llama a `self.save_file()` (ya existe), mismo try/except que usa hoy
 | Fase | Qué | Estado |
 |---|---|---|
 | S1 ✅ | **Ctrl+S** guarda el archivo actual, desde cualquier panel | ✅ verificado en GUI |
-| S2 | Separar **`InputFilter`** (nuevo) / **`InputSearch`** (reusado); actualizar UI builder, todas las refs del app, cadena de Tab (F2), coordinador de foco (F1) | ⬜ próximo |
+| S2 ✅ | Separar **`InputFilter`** (extendido con `include_parents_toggle`) / **`InputSearch`** (reusado); actualizar UI builder, todas las refs del app, cadena de Tab (F2), coordinador de foco (F1) | ✅ verificado en GUI |
 | S3 | **Resaltado** de coincidencias (color+negrita+subrayado) sobre `label.text`, tag-aware; usa `matched_search`/`_search_matches` del StateManager | ⬜ |
 | S4 | **Ctrl+B / Ctrl+Shift+B** con comportamiento por modo (visualización: seleccionar línea; edición: mover cursor) | ⬜ |
 

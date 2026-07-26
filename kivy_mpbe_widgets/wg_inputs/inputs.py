@@ -156,67 +156,82 @@ class EditableTextLabel(FocusBehavior, BoxLayout, StartEditingEventDispatcher, F
 
 class InputFilter(BoxLayout):
     """
-    Un widget que combina un TextInput con un ToggleIcon a la derecha.
-    Cuando el ToggleIcon está en estado 'toggled', el TextInput se deshabilita.
+    Un widget que combina un TextInput con:
+    - Un ToggleIcon a la izquierda para incluir los títulos padre (contexto).
+    - Un ToggleIcon a la derecha para aplicar/quitar el filtro.
+
+    Cuando el filtro está en estado 'toggled', el TextInput se deshabilita (evita
+    cambiar el término con el filtro ya aplicado; hay que destogglear para editarlo).
+
+    Inc 6 S2: separa el filtro de la búsqueda (antes convivían en
+    `InputSearchOrFilter`) para poder buscar sobre un filtro ya aplicado, cada uno
+    con su propio texto. Ver `InputSearch` para el widget de búsqueda.
     """
     text = StringProperty('')
-    state = OptionProperty('untoggled', options=['toggled', 'untoggled'])
+    filter_state = OptionProperty('untoggled', options=['toggled', 'untoggled'])
+    parent_selection_state = OptionProperty('untoggled', options=['toggled', 'untoggled'])
 
     def __init__(self, **kwargs):
-        super().__init__(orientation='horizontal', spacing=5, padding=(0, 0, 5, 0), **kwargs)
+        super().__init__(orientation='horizontal', **kwargs)
         self.size_hint_y = None
         self.height = 36  # Altura por defecto razonable
 
+        # 1. Left ToggleIcon (incluir títulos padre)
+        self.include_parents_toggle = ToggleIcon(
+            icon_name='chevron-double-up',
+            icon_size=24
+        )
+        parent_icon_container = AnchorLayout(
+            anchor_x='center', anchor_y='center',
+            size_hint_x=None, width=self.height
+        )
+        parent_icon_container.add_widget(self.include_parents_toggle)
+        self.add_widget(parent_icon_container)
+
+        # 2. Center TextInput
         self.text_input = TextInput(
             size_hint_x=1,
             multiline=False
         )
         self.add_widget(self.text_input)
 
-        self.toggle_icon = ToggleIcon(
+        # 3. Right ToggleIcon (filtro)
+        self.filter_toggle = ToggleIcon(
             icon_name='filter-outline',
             icon_size=24
         )
-
-        icon_container = AnchorLayout(
+        filter_icon_container = AnchorLayout(
             anchor_x='center', anchor_y='center',
             size_hint_x=None, width=self.height
         )
-        icon_container.add_widget(self.toggle_icon)
-        self.add_widget(icon_container)
+        filter_icon_container.add_widget(self.filter_toggle)
+        self.add_widget(filter_icon_container)
 
         # Bindings
-        self.text_input.bind(text=self._on_text_input_change)
-        self.toggle_icon.bind(state=self._on_toggle_icon_state_change)
-        self.bind(text=self._on_text_change, state=self._on_state_change)
+        self.text_input.bind(text=self.setter('text'))
+        self.bind(text=lambda i, v: setattr(self.text_input, 'text', v) if self.text_input.text != v else None)
+        self.filter_toggle.bind(state=self.setter('filter_state'))
+        self.bind(filter_state=self._on_filter_state_change)
+        self.bind(parent_selection_state=lambda i, v: setattr(self.include_parents_toggle, 'state', v) if self.include_parents_toggle.state != v else None)
 
-        # Establecer estado inicial
-        self._update_text_input_disabled()
+        # Estado inicial
+        self._on_filter_state_change(self, self.filter_state)
 
-    def _on_text_input_change(self, instance, value):
-        self.text = value
-
-    def _on_text_change(self, instance, value):
-        if self.text_input.text != value:
-            self.text_input.text = value
-
-    def _on_toggle_icon_state_change(self, instance, state):
-        self.state = state
-
-    def _on_state_change(self, instance, value):
-        if self.toggle_icon.state != value:
-            self.toggle_icon.state = value
-        self._update_text_input_disabled()
-
-    def _update_text_input_disabled(self):
-        self.text_input.disabled = (self.state == 'toggled')
+    def _on_filter_state_change(self, instance, value):
+        if self.filter_toggle.state != value:
+            self.filter_toggle.state = value
+        self.text_input.disabled = (value == 'toggled')
 
 
 class InputSearch(BoxLayout):
     """
-    Un widget que combina un TextInput con un ClickIcon de búsqueda a la derecha.
+    Un widget que combina un TextInput con:
+    - Un ToggleIcon a la izquierda para distinguir mayúsculas/minúsculas
+      (case-sensitive) en la búsqueda.
+    - Un ClickIcon de búsqueda a la derecha.
     """
     text = StringProperty('')
+    case_sensitive_state = OptionProperty('untoggled', options=['toggled', 'untoggled'])
 
     def __init__(self, **kwargs):
         super().__init__(orientation='horizontal', spacing=5, padding=(0, 0, 5, 0), **kwargs)
@@ -224,12 +239,27 @@ class InputSearch(BoxLayout):
         self.size_hint_y = None
         self.height = 36  # Altura por defecto razonable
 
+        # 1. Left ToggleIcon (case-sensitive): "Aa", el ícono clásico de
+        # sensibilidad a mayúsculas/minúsculas en cuadros de búsqueda.
+        self.case_sensitive_toggle = ToggleIcon(
+            icon_name='case-sensitive-alt',
+            icon_size=24
+        )
+        case_icon_container = AnchorLayout(
+            anchor_x='center', anchor_y='center',
+            size_hint_x=None, width=self.height
+        )
+        case_icon_container.add_widget(self.case_sensitive_toggle)
+        self.add_widget(case_icon_container)
+
+        # 2. Center TextInput
         self.text_input = TextInput(
             size_hint_x=1,
             multiline=False
         )
         self.add_widget(self.text_input)
 
+        # 3. Right ClickIcon (buscar)
         self.search_icon = ClickIcon(
             icon_name='magnify',
             icon_size=24
@@ -246,6 +276,8 @@ class InputSearch(BoxLayout):
         self.text_input.bind(text=self._on_text_input_change)
         self.search_icon.bind(on_click=self._on_search_click)
         self.bind(text=self._on_text_change)
+        self.case_sensitive_toggle.bind(state=self.setter('case_sensitive_state'))
+        self.bind(case_sensitive_state=lambda i, v: setattr(self.case_sensitive_toggle, 'state', v) if self.case_sensitive_toggle.state != v else None)
 
     def _on_text_input_change(self, instance, value):
         self.text = value
