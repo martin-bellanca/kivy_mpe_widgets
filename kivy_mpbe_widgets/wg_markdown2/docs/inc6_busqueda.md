@@ -1,7 +1,7 @@
 # Inc 6 — Búsqueda (+ guardar) (doc vivo de seguimiento)
 
-**Estado:** diseño aprobado. **S1 es lo próximo a codificar.** **Última actualización:**
-2026-07-24.
+**Estado:** ✅ **COMPLETO** (S1–S4 hechos y verificados en GUI). **Última
+actualización:** 2026-07-26.
 
 Objetivo: implementar la búsqueda real (hoy `Ctrl+B`/`on_search` sólo despachan el
 evento; `_on_search_event` es un TODO), separando el widget de filtro del de
@@ -67,6 +67,28 @@ UI en S2; S3/S4 deben leer este estado para decidir si el matching de búsqueda 
 case-sensitive o case-insensitive (el Filtro sigue siendo siempre case-insensitive,
 sin cambios).
 
+### S3 — implementación
+- `DocumentStateManager.set_search_match(index, value)` / `get_search_matches()`:
+  análogos a `set_visibility`/`get_visible_indices`. Necesarios porque el handler
+  `_on_line_state_matched_search` sólo re-emite el evento consolidado, NO mantiene
+  `_search_matches` por su cuenta (a diferencia de `set_visibility`, que sí
+  actualiza `_visible_indices`/`_filtered_indices` directamente).
+- Editor: `apply_search_highlight(needle, case_sensitive=False)` — recorre las
+  líneas, marca `matched_search` y refresca el label de cada una
+  (`_refresh_line_label`); `clear_search_highlight()` limpia todo.
+- `_highlight_matches(markup_text, needle, case_sensitive)`: split tag-aware con
+  `re.split(r'(\[[^\]]*\])', ...)` — sólo envuelve los segmentos de texto plano
+  (pares), nunca el contenido de un tag `[...]` existente (evita romper
+  `[b]`/`[i]`/`[ref=...]` del traductor markdown→Kivy). Envuelve con
+  `[color=#FF5722][b][u]...[/u][/b][/color]` (color fijo, no depende del tema —
+  mismo criterio que `_FOCUS_RGBA` de Inc 5 F1).
+- **Guard importante:** `MDSeparatorLabel` (líneas `---`) es un `Widget` sin
+  `.text` (no es `Label`) — `_refresh_line_label` chequea `hasattr(w.label,
+  'text')` antes de tocarlo, si no una búsqueda que matchee un separador reventaba.
+- Wiring mínimo para poder verlo: `_on_search_event` (app) llama
+  `apply_search_highlight(text, case_sensitive=...)` leyendo el nuevo toggle. Sin
+  navegación todavía (eso es S4): sólo resalta.
+
 ### Ctrl+B / Ctrl+Shift+B — comportamiento por MODO
 - **Visualización**: selecciona (activa + scrollea) la próxima/anterior línea con
   coincidencia (wrap-around). Como el diseño original.
@@ -89,8 +111,32 @@ Llama a `self.save_file()` (ya existe), mismo try/except que usa hoy
 |---|---|---|
 | S1 ✅ | **Ctrl+S** guarda el archivo actual, desde cualquier panel | ✅ verificado en GUI |
 | S2 ✅ | Separar **`InputFilter`** (extendido con `include_parents_toggle`) / **`InputSearch`** (reusado); actualizar UI builder, todas las refs del app, cadena de Tab (F2), coordinador de foco (F1) | ✅ verificado en GUI |
-| S3 | **Resaltado** de coincidencias (color+negrita+subrayado) sobre `label.text`, tag-aware; usa `matched_search`/`_search_matches` del StateManager | ⬜ |
-| S4 | **Ctrl+B / Ctrl+Shift+B** con comportamiento por modo (visualización: seleccionar línea; edición: mover cursor) | ⬜ |
+| S3 ✅ | **Resaltado** de coincidencias (color+negrita+subrayado) sobre `label.text`, tag-aware; usa `matched_search`/`_search_matches` del StateManager | ✅ verificado en GUI |
+| S4 ✅ | **Ctrl+B / Ctrl+Shift+B** con comportamiento por modo (visualización: seleccionar línea; edición: mover cursor) | ✅ verificado en GUI |
+
+### S4 — implementación
+- `DocumentStateManager.next_search_match_index(from_index, direction)`: análogo a
+  `find_title_index`/`next_visible_index` pero **con wrap-around** (necesario para
+  ciclar por las coincidencias). Si `from_index` es la única línea con match, se
+  devuelve a sí misma.
+- Editor: `search(text, case_sensitive, direction)` — punto de entrada único
+  (recalcula el resaltado + navega según `_is_editing()`):
+  - Visualización → `_search_select_next_line(direction)`: activa + scrollea a la
+    próxima/anterior línea con match (como `_go_to_title`).
+  - Edición → `_search_move_cursor(direction, needle, case_sensitive)`: busca
+    primero en lo que queda de la línea actual (`_find_in_text`, desde/hasta el
+    cursor, SIN re-matchear la posición actual — arranca en `cursor_col+1` /
+    termina en `cursor_col`); si no hay, salta a la próxima/anterior línea con
+    match (`next_search_match_index`) y entra en edición con el cursor al inicio
+    de la coincidencia (`edit_line(target, cursor_col=col)`). Si la línea destino
+    es la misma activa (única coincidencia), sólo reposiciona el cursor sin pasar
+    por `edit_line` (evita depender de su comportamiento re-entrante).
+- App: `_on_search_event` (click/lupa) y `Ctrl+B` llaman `search(..., direction=1)`;
+  `Ctrl+Shift+B` llama `search(..., direction=-1)` (directo, sin pasar por el
+  evento `on_search`, que no lleva dirección).
+- Verificado en Python puro (sin Kivy): `next_search_match_index` y el estático
+  `_find_in_text` (éste se pudo probar como `@staticmethod` sobre la clase, sin
+  instanciar el widget).
 
 ---
 

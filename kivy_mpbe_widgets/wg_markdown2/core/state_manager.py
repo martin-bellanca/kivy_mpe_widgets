@@ -724,6 +724,56 @@ class DocumentStateManager(EventDispatcher):
             self._filtered_indices.add(index)
             state.group = LineGroup.FILTERED.value
 
+    def set_search_match(self, index: int, value: bool):
+        """
+        Establece si la línea `index` coincide con la búsqueda actual (Inc 6 S3).
+
+        Mantiene `_search_matches` (mismo criterio que `set_visibility` con
+        `_filtered_indices`): el handler `_on_line_state_matched_search` sólo
+        re-emite el evento consolidado, NO actualiza el set por su cuenta.
+
+        Args:
+            index: Índice de la línea
+            value: True si coincide con la búsqueda
+        """
+        if not (0 <= index < len(self._line_states)):
+            return
+        self._line_states[index].matched_search = value
+        if value:
+            self._search_matches.add(index)
+        else:
+            self._search_matches.discard(index)
+
+    def next_search_match_index(self, from_index, direction):
+        """
+        Índice de la línea con coincidencia de búsqueda más cercana a `from_index`
+        en `direction` (+1/-1), con WRAP-AROUND (Inc 6 S4) — a diferencia de
+        `find_title_index`/`next_visible_index`, que no envuelven.
+
+        Si `from_index` es la ÚNICA línea con coincidencia, se devuelve a sí misma
+        (permite ciclar dentro de la misma línea cuando es la única con match).
+        None si no hay ninguna coincidencia en el documento.
+        """
+        matches = sorted(self._search_matches)
+        if not matches:
+            return None
+        if from_index is None:
+            return matches[0] if direction > 0 else matches[-1]
+        if direction > 0:
+            for m in matches:
+                if m > from_index:
+                    return m
+            return matches[0]  # wrap
+        else:
+            for m in reversed(matches):
+                if m < from_index:
+                    return m
+            return matches[-1]  # wrap
+
+    def get_search_matches(self) -> Set[int]:
+        """Acceso a índices con coincidencia de búsqueda (read-only)."""
+        return self._search_matches
+
     def update_line_height(self, index: int, new_height: float):
         """
         Actualizar altura de una línea.

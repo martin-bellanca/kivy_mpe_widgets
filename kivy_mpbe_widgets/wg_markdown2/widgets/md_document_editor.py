@@ -1576,6 +1576,185 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         self._select_only(min(visible) if visible else None)
 
     # ========================================================================
+    # BÚSQUEDA (Inc 6 S3) — resaltado de coincidencias
+    # ========================================================================
+
+    # Color del resaltado de búsqueda (naranja-rojizo, fijo independiente del
+    # tema — mismo criterio que _FOCUS_RGBA: visible en temas claros y oscuros).
+    _SEARCH_HL_COLOR = '#FF5722'
+
+    # Tags de markup Kivy ([tag] o [tag=valor]): no se tocan al resaltar, sólo
+    # los segmentos de texto plano entre ellos (para no romper el markup que ya
+    # dejó el traductor markdown→Kivy, p. ej. [b]/[i]/[ref=...]).
+    _MARKUP_TAG_RE = re.compile(r'(\[[^\]]*\])')
+
+    def _highlight_matches(self, markup_text, needle, case_sensitive=False):
+        """
+        Envuelve las coincidencias de `needle` en `markup_text` (ya traducido a
+        markup de Kivy) con [color][b][u]...[/u][/b][/color], sin tocar el
+        contenido de los tags `[...]` existentes. Substring, no palabra completa
+        (mismo criterio que el Filtro). Devuelve el texto sin cambios si `needle`
+        es vacío o no hay coincidencias.
+        """
+        if not needle:
+            return markup_text
+        flags = 0 if case_sensitive else re.IGNORECASE
+        needle_re = re.compile(re.escape(needle), flags)
+
+        def _wrap(m):
+            return (f'[color={self._SEARCH_HL_COLOR}][b][u]'
+                    f'{m.group(0)}[/u][/b][/color]')
+
+        parts = self._MARKUP_TAG_RE.split(markup_text)
+        for i in range(0, len(parts), 2):  # pares = texto plano; impares = tags
+            parts[i] = needle_re.sub(_wrap, parts[i])
+        return ''.join(parts)
+
+    def _refresh_line_label(self, index, needle=None, case_sensitive=False):
+        """
+        Refresca el label de la línea `index`: lo devuelve al texto traducido
+        "limpio" (`label.update()`, desde `label.md_text`) y, si hay `needle`, le
+        aplica el resaltado. Único punto que toca `label.text` por búsqueda, así
+        no hace falta "desenvolver" nada para limpiar (sólo recomputar desde cero).
+
+        Guard `hasattr(w.label, 'text')`: los separadores (`MDSeparatorLabel`) son
+        un `Widget` sin `.text` (no son `Label`) — sin este guard, una búsqueda que
+        matchee un separador reventaría al leer `w.label.text`.
+        """
+        w = self.get_line_widget(index)
+        if w is None or w.label is None or not hasattr(w.label, 'text'):
+            return
+        w.label.update()
+        if needle:
+            w.label.text = self._highlight_matches(w.label.text, needle, case_sensitive)
+
+    def apply_search_highlight(self, needle, case_sensitive=False):
+        """
+        Resalta (color+negrita+subrayado) las líneas que contienen `needle`
+        (substring; case-insensitive salvo `case_sensitive=True`). Actualiza
+        `LineState.matched_search` (groundwork del StateManager, Inc 6) y el label
+        de cada fila. NO selecciona ni scrollea (eso es Inc 6 S4). `needle` vacío
+        limpia el resaltado. Devuelve la cantidad de líneas con coincidencia.
+
+        Es una operación de VISTA (como el Filtro): no toca el documento ni pasa
+        por deshacer/rehacer.
+        """
+        total = self.state_manager.get_total_lines()
+        cmp_needle = needle if case_sensitive else (needle or '').lower()
+        count = 0
+        for i in range(total):
+            md = self.state_manager.get_md_line(i)
+            text = md.md_text if md is not None else ''
+            haystack = text if case_sensitive else text.lower()
+            matched = bool(cmp_needle) and cmp_needle in haystack
+            self.state_manager.set_search_match(i, matched)
+            self._refresh_line_label(i, needle if matched else None, case_sensitive)
+            if matched:
+                count += 1
+        return count
+
+    def clear_search_highlight(self):
+        """Quita el resaltado de búsqueda: todas las líneas vuelven a su label limpio."""
+        for i in range(self.state_manager.get_total_lines()):
+            self.state_manager.set_search_match(i, False)
+            self._refresh_line_label(i)
+
+    def search(self, text, case_sensitive=False, direction=1):
+        """
+        Punto de entrada único de búsqueda (Inc 6 S3+S4): (re)calcula el
+        resaltado con el texto actual y navega a la próxima/anterior coincidencia
+        según el MODO — `direction` +1 (Ctrl+B) / -1 (Ctrl+Shift+B):
+
+        - **Visualización**: selecciona (activa + scrollea) la próxima/anterior
+          línea con coincidencia (wrap-around).
+        - **Edición**: mueve el CURSOR a la próxima/anterior coincidencia. Busca
+          primero en lo que queda de la línea actual; si no hay, salta a la
+          próxima/anterior línea con coincidencia con el cursor al INICIO de la
+          coincidencia encontrada.
+
+        Devuelve True si navegó a algún lado.
+        """
+        self.apply_search_highlight(text, case_sensitive)
+        if not text:
+            return False
+        if not self.state_manager.get_search_matches():
+            Logger.warning(f"MDDocumentEditor: Búsqueda sin coincidencias: '{text}'")
+            return False
+        if self._is_editing():
+            return self._search_move_cursor(direction, text, case_sensitive)
+        return self._search_select_next_line(direction)
+
+    def _search_select_next_line(self, direction):
+        """Visualización: selecciona (activa + scrollea) la próxima/anterior línea con match."""
+        active = self.state_manager.get_active_index()
+        target = self.state_manager.next_search_match_index(active, direction)
+        if target is None:
+            return False
+        self.activate_line(target, direction='down' if direction > 0 else 'up')
+        self._scroll_to_line(target)
+        return True
+
+    @staticmethod
+    def _find_in_text(text, needle, case_sensitive, direction, start=None, end=None):
+        """
+        Busca `needle` (substring) en `text` según `direction`: +1 = primera
+        ocurrencia desde `start` (o el principio); -1 = última ocurrencia antes de
+        `end` (o el final). Devuelve la columna de inicio del match, o -1.
+        """
+        haystack = text if case_sensitive else text.lower()
+        cmp_needle = needle if case_sensitive else needle.lower()
+        if direction > 0:
+            return haystack.find(cmp_needle, start or 0)
+        return haystack.rfind(cmp_needle, 0, end if end is not None else len(haystack))
+
+    def _search_move_cursor(self, direction, needle, case_sensitive):
+        """
+        Edición: mueve el cursor a la próxima/anterior coincidencia. Primero busca
+        en lo que queda de la línea actual (después/antes del cursor, sin
+        re-matchear la posición actual); si no hay, salta a la próxima/anterior
+        línea con coincidencia (`next_search_match_index`, con wrap) y entra en
+        edición con el cursor al inicio de la coincidencia encontrada allí.
+        """
+        active = self.state_manager.get_active_index()
+        if active is None:
+            return False
+        line_widget = self.get_line_widget(active)
+        cursor_col = (line_widget.editor.cursor_col
+                     if (line_widget is not None and line_widget.editor is not None)
+                     else 0)
+        md = self.state_manager.get_md_line(active)
+        text = md.md_text if md is not None else ''
+
+        if direction > 0:
+            idx = self._find_in_text(text, needle, case_sensitive, 1, start=cursor_col + 1)
+        else:
+            idx = self._find_in_text(text, needle, case_sensitive, -1, end=cursor_col)
+
+        if idx != -1:
+            # Coincidencia en lo que queda de la línea actual: sólo mover el cursor
+            if line_widget is not None and line_widget.editor is not None:
+                line_widget.editor.cursor = (idx, 0)
+            return True
+
+        # Nada más en esta línea: saltar a la próxima/anterior línea con coincidencia
+        target = self.state_manager.next_search_match_index(active, direction)
+        if target is None:
+            return False
+        target_md = self.state_manager.get_md_line(target)
+        target_text = target_md.md_text if target_md is not None else ''
+        col = max(self._find_in_text(target_text, needle, case_sensitive, direction), 0)
+
+        if target == active:
+            # Única línea con coincidencia: reposiciona el cursor en la misma
+            # (no re-entra en edición; edit_line con el mismo índice no garantiza
+            # recolocar el cursor si ya estaba en edición).
+            if line_widget is not None and line_widget.editor is not None:
+                line_widget.editor.cursor = (col, 0)
+        else:
+            self.edit_line(target, cursor_col=col)
+        return True
+
+    # ========================================================================
     # EVENTOS DE TECLADO (Etapa II)
     # ========================================================================
 
