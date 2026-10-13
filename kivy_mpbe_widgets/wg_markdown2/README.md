@@ -1,7 +1,7 @@
 # wg_markdown2 — Editor de Markdown V2 (Kivy)
 
-**Última actualización:** 2026-07-06
-**Estado:** Etapa I (render) ✅ · **Etapa II (edición) COMPLETA (Inc 0–3e)** ✅ · Etapa III (roadmap) ⬜
+**Última actualización:** 2026-10-12
+**Estado:** ver el ledger de la app (`docs_gestion/bugs_hallazgos_pendientes_conocidos.md`).
 
 Reescritura V2 del componente editor de `wg_markdown`. La V1 usaba un `RecycleView`
 genérico que era complejo y no se adaptaba a las necesidades del proyecto; la V2 se
@@ -78,10 +78,11 @@ En `docs/` (Mermaid; VS Code con *Markdown Preview Mermaid Support* o GitHub):
 - **`arquitectura.md`** — documento **vivo**: clases, estados de línea, secuencia de
   edición y roadmap. Se actualiza en cada incremento.
 - **`tabla_eventos.md`** — spec de todas las combinaciones de teclado/mouse con estado.
-- **`hallazgos_pendientes.md`** — bugs, hallazgos y deuda técnica con estado.
 - **`ref_MDDocumentLineEditor.md`** — diagrama del stack de edición viejo (piezas reusables).
 - **`MDDocumentEditor_V2_Arquitectura.md`** — diseño original (rotulado como parcialmente
   desactualizado; ver `arquitectura.md` para el estado al día).
 - Fuentes de diseño: `Tablas de Eventos.ods`, `*.uxf` (UMLet).
 
-Contexto completo del proyecto: `HANDOFF.md` en la raíz de la app.
+Orientación del proyecto: `HANDOFF.md` en la raíz de la app. **Estado, pendientes y
+seguimiento de incrementos:** el ledger `docs_gestion/bugs_hallazgos_pendientes_conocidos.md` del repo de la app (`kv_markdown_editor_prj_v2`).
+Manual de atajos para el usuario final: `docs_usuarios/teclas_rapidas.md`, en el repo de la app.

@@ -253,15 +253,9 @@ flowchart TD
 
 > Detalle exhaustivo de teclas con estado en [tabla_eventos.md](tabla_eventos.md).
 
-**Etapa III — roadmap (PENDIENTE ⬜)**
-
-| # | Incremento | Estado | Verificación |
-|---|-----------|--------|--------------|
-| 4 | **Undo/Redo + Filtros** | ⬜ Próximo | Ctrl+Z/Y deshace/rehace las operaciones (hay `UndoManager` en kivy_mpbe_widgets); el `FilterService` se ata al StateManager V2 |
-| 5 | Control del foco de la App | ⬜ Pendiente | El foco se coordina entre paneles (árbol, archivos, editor) y la línea/editor activos |
-| 6 | Sistema de reciclado propio | ⬜ Pendiente | Sólo se realizan las líneas visibles en el viewport; scroll fluido en documentos grandes (arrastra la geometría real del StateManager) |
-| 7 | Deuda técnica | ⬜ Pendiente | `hallazgos_pendientes.md`: #11b (limpieza), #12 (label de tablas), #13 (head title) |
-| 8 | Componentes especiales | ⬜ Pendiente | Tablas / mermaid / bloques de código (`MDLine` multilínea) |
+**Etapa III y pendientes:** el estado, el roadmap y los pendientes ya no se llevan acá; viven en
+el ledger `docs_gestion/bugs_hallazgos_pendientes_conocidos.md` del repo de la app (`kv_markdown_editor_prj_v2`). Desde el 2026-10-12: Inc 4 = T2, Inc 5 = T3, Inc 6 (búsqueda) = T4 (los tres
+✅), reciclado propio = T5, componentes especiales = T6; la deuda técnica se repartió en D5/T7/T8/T9.
 
 > **Nota de diseño (a prueba de reciclado):** todo acceso a un widget de línea
 > pasa por un único helper (`get_line_widget(index)`). Hoy devuelve de la lista
@@ -282,4 +276,4 @@ flowchart TD
 - ✅ ~~`populate_md_lines` y `_refresh_visible_widgets` duplican widgets~~ → resuelto en Inc 0.
 - ✅ ~~`initialize_document` usa atributos no inicializados~~ → resuelto en Inc 0.
 - ✅ ~~`activate_line` llama `doc_lines_layout.get_widget(index)` inexistente~~ → resuelto en Inc 1.
-- `load_document()` (camino alternativo, no usado por la app) llama `state_manager._load_document(md_lines)` con argumento que ya no existe → unificar con `populate_md_lines` o eliminar (ver `hallazgos_pendientes.md` #11b).
+- `load_document()` (camino alternativo, no usado por la app) llama `state_manager._load_document(md_lines)` con argumento que ya no existe → unificar con `populate_md_lines` o eliminar (ver D5 en el ledger de la app).
