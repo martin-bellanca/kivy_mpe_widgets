@@ -114,6 +114,8 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         # - on_edit_select(direction): sale de edición y extiende selección (Shift+↑↓).
         # - on_edit_commit(index, old_text, new_text): la edición se confirmó
         #   (para apilar el comando de undo/redo, Inc 4 A2). NO se llama en Escape.
+        # - on_row_height(index, height): la fila (visible) cambió de alto →
+        #   geometría real del StateManager (T5).
         self.on_edit_nav = None
         self.on_edit_text = None
         self.on_edit_split = None
@@ -125,6 +127,7 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         self.on_edit_commit = None
         # - on_edit_undo(redo): Ctrl+Shift+Z/Y en edición → sale y aplica undo/redo.
         self.on_edit_undo = None
+        self.on_row_height = None
 
         # Observa el modo edición, cambios de tipo y de índice del LineState.
         # El índice sigue al del estado (el StateManager lo reindexa al
@@ -200,6 +203,10 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
                 h = max(self.label.height, self.editor.height)
         self.height = h
         self._cell.height = h
+        # Fila visible: reporta su alto real al coordinador (StateManager),
+        # geometría real en vez de la estimación por tipo de línea (T5).
+        if self.on_row_height is not None:
+            self.on_row_height(self.index, h)
 
     def _on_visible(self, line_state, value):
         """

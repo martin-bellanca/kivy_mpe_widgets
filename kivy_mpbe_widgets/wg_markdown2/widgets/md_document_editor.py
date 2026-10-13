@@ -388,7 +388,17 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         line_widget.on_edit_select = self._on_line_edit_select
         line_widget.on_edit_commit = self._on_line_edit_commit
         line_widget.on_edit_undo = self._on_edit_undo
+        line_widget.on_row_height = self._on_line_row_height
+        if line_state.visible:
+            # El label pudo nacer ya con su alto final (sin disparar un
+            # cambio de altura que active el callback): reportarlo una vez
+            # ahora que el callback ya está cableado (T5).
+            self._on_line_row_height(line_state.index, line_widget.height)
         return line_widget
+
+    def _on_line_row_height(self, index, height):
+        """La fila `index` (visible) reportó su alto real: lo delega al StateManager."""
+        self.state_manager.update_line_height(index, height)
 
     def _on_edit_undo(self, redo: bool):
         """

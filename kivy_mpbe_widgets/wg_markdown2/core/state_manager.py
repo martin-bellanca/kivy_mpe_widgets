@@ -31,6 +31,7 @@ from typing import Dict, Set, List, Optional, Tuple, Any
 from kivy.event import EventDispatcher
 from kivy.properties import ObjectProperty, NumericProperty, BooleanProperty
 from kivy.logger import Logger
+from kivy.clock import Clock
 
 # Importar LineState y Enums
 from .line_state import LineState, LineGroup  #, AnimationType
@@ -193,6 +194,20 @@ class DocumentStateManager(EventDispatcher):
         # Configuración
         # ====================================================================
         self._viewport_buffer: int = 5  # Líneas extra arriba/abajo del viewport
+
+        # ====================================================================
+        # Geometría - recálculo coalescido (T5 ítem 1.3)
+        # ====================================================================
+        # `update_line_height` se llama miles de veces al cargar un documento
+        # grande (una por fila). En vez de recalcular la geometría en cada
+        # llamada (O(N) cada vez → O(N²) en la carga), se marca "sucio" y se
+        # dispara un único recálculo antes del próximo frame (Clock trigger
+        # con timeout -1). `flush_geometry()` también se puede llamar a mano
+        # (p. ej. en tests headless, donde no hay loop de Kivy que dispare el
+        # trigger).
+        self._geometry_dirty = False
+        self._geometry_trigger = Clock.create_trigger(
+            lambda dt: self.flush_geometry(), -1)
 
         Logger.info("DocumentStateManager: Initialized")
 
@@ -716,13 +731,20 @@ class DocumentStateManager(EventDispatcher):
         state.visible = visible
 
         if visible:
+            changed = index not in self._visible_indices
             self._visible_indices.add(index)
             self._filtered_indices.discard(index)
             state.group = LineGroup.VISIBLE.value
         else:
+            changed = index in self._visible_indices
             self._visible_indices.discard(index)
             self._filtered_indices.add(index)
             state.group = LineGroup.FILTERED.value
+
+        if changed:
+            # La geometría depende de qué líneas son visibles (T5 ítem 1.3):
+            # marcar sucio en vez de recalcular acá mismo.
+            self._mark_geometry_dirty()
 
     def set_search_match(self, index: int, value: bool):
         """
@@ -778,6 +800,12 @@ class DocumentStateManager(EventDispatcher):
         """
         Actualizar altura de una línea.
 
+        Se llama potencialmente miles de veces al cargar un documento grande
+        (una vez por fila), así que NO recalcula la geometría en el acto: sólo
+        marca la altura y deja el recálculo coalescido para `flush_geometry()`
+        (T5 ítem 1.3). Comparación exacta (sin umbral): cualquier cambio real
+        de altura marca sucio.
+
         Args:
             index: Índice de la línea
             new_height: Nueva altura en pixels
@@ -786,17 +814,11 @@ class DocumentStateManager(EventDispatcher):
             return
 
         state = self._line_states[index]
-        old_height = state.height
+        if new_height == state.height:
+            return
 
-        # Solo recalcular si cambió significativamente
-        if abs(new_height - old_height) > 1.0:
-            state.height = new_height
-            self._recalculate_geometry()
-
-            Logger.debug(
-                f"DocumentStateManager: Updated height for line {index}: "
-                f"{old_height:.0f}px → {new_height:.0f}px"
-            )
+        state.height = new_height
+        self._mark_geometry_dirty()
 
     # ========================================================================
     # OPERACIONES DE DOCUMENTO (dispatch eventos)
@@ -1067,12 +1089,35 @@ class DocumentStateManager(EventDispatcher):
     # GEOMETRÍA
     # ========================================================================
 
+    def _mark_geometry_dirty(self):
+        """
+        Marca la geometría como desactualizada y dispara el recálculo
+        coalescido (un único `_recalculate_geometry()` antes del próximo
+        frame, vía Clock trigger). T5 ítem 1.3.
+        """
+        self._geometry_dirty = True
+        self._geometry_trigger()
+
+    def flush_geometry(self):
+        """
+        Recalcula la geometría SI está sucia; si no, no hace nada.
+
+        Punto de entrada público para forzar el recálculo coalescido antes de
+        tiempo (p. ej. `get_visible_in_viewport`, o tests headless donde no
+        hay loop de Kivy que dispare el Clock trigger). T5 ítem 1.3.
+        """
+        if self._geometry_dirty:
+            self._recalculate_geometry()
+
     def _recalculate_geometry(self):
         """
         Recalcular posiciones Y de todas las líneas visibles.
 
         Actualiza y_position de cada LineState y el total_height.
         """
+        # Recálculo en curso: limpiar el flag de "sucio" ya.
+        self._geometry_dirty = False
+
         # Redimensionar lista de posiciones Y para que coincida con _line_states
         self._line_y_positions = [0.0] * len(self._line_states)
 
@@ -1115,6 +1160,10 @@ class DocumentStateManager(EventDispatcher):
         Returns:
             Lista ordenada de índices a renderizar (incluye buffer)
         """
+        # La geometría puede estar sucia (alturas reportadas desde la última
+        # vez que se recalculó): asegurar que esté al día antes de usarla.
+        self.flush_geometry()
+
         if not self._visible_indices:
             return []
 
