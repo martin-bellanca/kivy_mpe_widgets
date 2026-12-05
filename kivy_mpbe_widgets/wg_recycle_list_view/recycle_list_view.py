@@ -330,13 +330,21 @@ class RecycleListView(FocusBehavior, ThemableBehavior, RecycleView, SelectItemEv
             for item in self.layout.children:  # busca el item sobre el que se hizo el touch
                 if item.collide_point_to_window(*touch.pos):
                     break
+            # B20: click en el espacio vacío (debajo del último item): ningún item
+            # colisiona y el for deja `item` en el último hijo → no seleccionar nada
+            if touch.button == 'left' and not item.collide_point_to_window(*touch.pos):
+                touch.ungrab(self)
+                return True
             data = self.data[item.index]
             # print(f'presion sobre el item {item.id}, {item.index}, {data}')
             if touch.button == 'left':  #  Seleccion y Des-seleccion de los items (Boton Izquierdo)
                 # print('  RecycleListView.on_touch_down Boton Izquierdo')
                 if self._select_index != item.index:
                     # print(f'  RecycleListView.on_touch_down UNSELECT ++++++++++++++++++++++++++++')
-                    if self._item_selected:
+                    # B20: el RecycleView recicla los widgets; sólo des-selecciona si el índice es válido
+                    # y el widget sigue mostrando esa fila (select_item ya limpia la selección previa)
+                    if (self._item_selected and 0 <= self._select_index < len(self.data)
+                            and self._item_selected.index == self._select_index):
                         self.unselect_item(self._item_selected, self.data[self._select_index], touch.pos)
                     # print(f'  RecycleListView.on_touch_down SELECT {self._select_index} y {item.index}')
                     self.select_item(item, data, touch.pos)
@@ -569,13 +577,19 @@ class FileListView(RecycleListView, StartEditingEventDispatcher, FinishEditingEv
         self.folder = folder
         if os.path.exists(folder):
             self.data.clear()  # borra los archivos actuales
+            # B20: la selección se recalcula sobre la lista nueva (la posición de la carpeta anterior no vale acá)
+            self._select_index = -1
             wrapper = FolderWrapper(folder)
             lstfolders, lstfiles = wrapper.getChildsNames(sorted, show_hidden=False, filters=self.extensions)
             for ff in lstfiles:
                 selected = False if ff != select_file else True
+                if selected:
+                    self._select_index = len(self.data)
                 df = FileDataDic(file_name=ff, folder=folder, selected=selected, show_btn_save=selected).to_dict()
                 # df |= {'save':self._save, 'duplicate':self._duplicate}
                 self.data.append(df)
+            if self._select_index < 0:
+                self._item_selected = None  # B20: sin selección en la lista nueva
             self.refresh_from_data()
             # for it in self.layout.children:
             #     if it._selected:
