@@ -580,7 +580,11 @@ class FileListView(RecycleListView, StartEditingEventDispatcher, FinishEditingEv
             # B20: la selección se recalcula sobre la lista nueva (la posición de la carpeta anterior no vale acá)
             self._select_index = -1
             wrapper = FolderWrapper(folder)
-            lstfolders, lstfiles = wrapper.getChildsNames(sorted, show_hidden=False, filters=self.extensions)
+            # B21: `extensions` llega como string separado por comas y getChildsNames
+            # espera una lista (con un string, `in` compara subcadenas)
+            filtros = ([e.strip() for e in self.extensions.split(',')]
+                       if isinstance(self.extensions, str) else self.extensions)
+            lstfolders, lstfiles = wrapper.getChildsNames(sorted, show_hidden=False, filters=filtros)
             for ff in lstfiles:
                 selected = False if ff != select_file else True
                 if selected:
