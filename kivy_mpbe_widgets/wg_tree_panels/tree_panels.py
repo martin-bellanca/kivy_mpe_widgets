@@ -376,7 +376,9 @@ class FileTreeView(TreeView, ThemableBehavior, NewFileEventDispatcher, NewFolder
                 if node.collide_point(*touch.pos):
                     break
             # print(f'FileTreeView.on_touch_down - presion sobre el nodo {node.text}')
-            if touch.button == 'left':  # Seleccion y Des-seleccion de los items (Boton Izquierdo)
+            # H2: click en la flecha de expandir (a la izquierda del nodo): ningún nodo colisiona
+            # y el for deja `node` en el último hijo (la raíz) → no seleccionar nada
+            if touch.button == 'left' and node.collide_point(*touch.pos):  # Seleccion y Des-seleccion de los items
                 # Chequeo de botones
                 if node.btn_new_file and node.btn_new_file.is_hotlight():
                     # print('FileTreeView.on_touch_down->btn new file presionado')
