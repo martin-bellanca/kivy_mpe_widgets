@@ -27,6 +27,8 @@ from kivy.uix.floatlayout import FloatLayout
 from kivy.core.window import Window
 from kivy.core.text import Label as CoreLabel
 from kivy.clock import Clock
+from kivy.animation import Animation
+from kivy.logger import Logger
 from kivy.properties import NumericProperty, ObjectProperty
 
 from helpers_mpbe.markdown_document.md_translate import title_font_size
@@ -79,12 +81,7 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
 
         # Celda de texto: FloatLayout que permite superponer el editor sobre el label.
         self._cell = FloatLayout(size_hint_y=None)
-        widget_type = line_state.widget_type or MDTextLabel
-        self.label = widget_type(md_text=line_state.get_md_text())
-        self.label.size_hint = (1, None)
-        # pos_hint es imprescindible: sin él, el FloatLayout deja el label en
-        # (0,0) absoluto y todas las filas se superponen.
-        self.label.pos_hint = {'x': 0, 'y': 0}
+        self.label = self._create_label(line_state.widget_type or MDTextLabel)
         self._cell.add_widget(self.label)
         self.add_widget(self._cell)
 
@@ -128,14 +125,62 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         # - on_edit_undo(redo): Ctrl+Shift+Z/Y en edición → sale y aplica undo/redo.
         self.on_edit_undo = None
         self.on_row_height = None
+        # - search_highlighter(markup_text) -> markup_text: aplica el resaltado
+        #   de búsqueda vigente al texto traducido del label (T5, reciclado).
+        self.search_highlighter = None
 
         # Observa el modo edición, cambios de tipo y de índice del LineState.
         # El índice sigue al del estado (el StateManager lo reindexa al
         # insertar/borrar/mover líneas, Inc 3c).
-        self.line_state.bind(editing=self._on_editing,
-                             on_type_changed=self._on_type_changed,
-                             index=self._on_state_index,
-                             visible=self._on_visible)
+        self._bind_state(self.line_state)
+
+    def _bind_state(self, state):
+        """Observa los eventos del LineState que la fila necesita."""
+        state.bind(editing=self._on_editing,
+                   on_type_changed=self._on_type_changed,
+                   index=self._on_state_index,
+                   visible=self._on_visible)
+
+    def _unbind_state(self, state):
+        """Deja de observar los eventos del LineState (inverso de _bind_state)."""
+        state.unbind(editing=self._on_editing,
+                     on_type_changed=self._on_type_changed,
+                     index=self._on_state_index,
+                     visible=self._on_visible)
+
+    def _create_label(self, label_type):
+        """
+        Crea el label del tipo dado con el texto del LineState actual, ya
+        configurado (size_hint, pos_hint). No lo agrega a la celda ni bindea su
+        altura (lo hace quien llama, cuando la fila ya está completa).
+        """
+        label = label_type(md_text=self.line_state.get_md_text())
+        label.size_hint = (1, None)
+        # pos_hint es imprescindible: sin él, el FloatLayout deja el label en
+        # (0,0) absoluto y todas las filas se superponen.
+        label.pos_hint = {'x': 0, 'y': 0}
+        return label
+
+    def _replace_label(self, new_type):
+        """
+        Reemplaza el label por uno de `new_type` (texto del LineState actual).
+        Conserva pos_hint y opacity del viejo y su z-order (si el editor está
+        montado, el label queda debajo de él).
+        """
+        old_label = self.label
+        old_label.unbind(height=self._on_label_height)
+        self._cell.remove_widget(old_label)
+
+        self.label = self._create_label(new_type)
+        self.label.pos_hint = dict(old_label.pos_hint)
+        self.label.opacity = old_label.opacity  # conserva el tenue de edición
+        if self.editor is not None and self.editor.parent is self._cell:
+            # Insertar al fondo del orden de dibujo (el editor sigue arriba)
+            self._cell.add_widget(self.label, index=len(self._cell.children))
+        else:
+            self._cell.add_widget(self.label)
+        self.label.bind(height=self._on_label_height)
+        self._apply_row_height()
 
     def _on_state_index(self, line_state, value):
         """El índice de la fila sigue al del LineState (reindexado estructural)."""
@@ -149,10 +194,73 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         """
         self.graphic_hotlight.release()
         Window.unbind(on_key_down=self._on_key_down)
-        self.line_state.unbind(editing=self._on_editing,
-                               on_type_changed=self._on_type_changed,
-                               index=self._on_state_index,
-                               visible=self._on_visible)
+        self._unbind_state(self.line_state)
+
+    def rebind(self, line_state):
+        """
+        Re-ata la fila a otro LineState para reutilizarla (reciclado, T5).
+
+        Deja la fila equivalente a una recién creada para `line_state`: label
+        del tipo y texto correctos (sin traducir dos veces), resaltado de
+        búsqueda, selección sin animación, hover apagado, visibilidad y alto
+        (reportado a `on_row_height` con el índice nuevo). Conserva el editor
+        (MDLineTextInput) y los callbacks `on_*`/`search_highlighter`.
+
+        Args:
+            line_state (LineState): Nuevo estado de la fila.
+
+        Returns:
+            bool: True si re-ató; False si la fila actual o `line_state` están
+            en edición (esa línea nunca se recicla; no se hace ningún cambio).
+        """
+        old = self.line_state
+        if (old is not None and old.editing) or line_state.editing:
+            Logger.warning("MDDocumentLine: rebind rechazado, línea en edición")
+            return False
+
+        # Desatar la vieja y apagar el hover
+        if old is not None:
+            self._unbind_state(old)
+            old.hotlight = False
+        self.graphic_hotlight.reset()
+
+        # Atar la nueva
+        self.line_state = line_state
+        self.index = line_state.index
+        self._bind_state(line_state)
+
+        # Transitorios de edición de la línea anterior
+        self._edit_original = None
+        self._edit_click_pos = None
+        self._edit_cursor_col = None
+
+        # Label: reusar si el tipo coincide, si no reemplazar
+        new_type = line_state.widget_type or MDTextLabel
+        if type(self.label) is new_type:
+            self.label.pos_hint = {'x': 0, 'y': 0}
+            self.label.opacity = 1
+            text = line_state.get_md_text()
+            if self.label.md_text == text:
+                self.label.update()  # render limpio (pudo tener resaltado)
+            else:
+                self.label.md_text = text  # dispara update()
+        else:
+            self._replace_label(new_type)
+            self.label.pos_hint = {'x': 0, 'y': 0}
+            self.label.opacity = 1
+
+        # Resaltado de búsqueda vigente
+        if (line_state.matched_search and self.search_highlighter is not None
+                and hasattr(self.label, 'text')):
+            self.label.text = self.search_highlighter(self.label.text)
+
+        # Selección sin animación
+        Animation.stop_all(self.graphic_select)
+        self.graphic_select.show(line_state.selected)
+
+        # Visibilidad y alto
+        self._on_visible(line_state, line_state.visible)
+        return True
 
     # ------------------------------------------------------- tipo de línea
     def _on_type_changed(self, line_state, index, old_type, new_type):
@@ -161,21 +269,7 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
         '# ' en edición la línea pasa a título). Mantiene posición y z-order
         (si el editor está montado, el label queda debajo de él).
         """
-        old_label = self.label
-        old_label.unbind(height=self._on_label_height)
-        self._cell.remove_widget(old_label)
-
-        self.label = new_type(md_text=self.line_state.get_md_text())
-        self.label.size_hint = (1, None)
-        self.label.pos_hint = dict(old_label.pos_hint)
-        self.label.opacity = old_label.opacity  # conserva el tenue de edición
-        if self.editor is not None and self.editor.parent is self._cell:
-            # Insertar al fondo del orden de dibujo (el editor sigue arriba)
-            self._cell.add_widget(self.label, index=len(self._cell.children))
-        else:
-            self._cell.add_widget(self.label)
-        self.label.bind(height=self._on_label_height)
-        self._apply_row_height()
+        self._replace_label(new_type)
 
     # ------------------------------------------------------------------ altura
     def _on_label_height(self, instance, value):

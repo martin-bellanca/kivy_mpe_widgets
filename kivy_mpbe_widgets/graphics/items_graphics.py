@@ -71,6 +71,17 @@ class GHotlightItem(InstructionGroup):
             Window.unbind(mouse_pos=self.on_mouse_move)
         self._widget.unbind(pos=self._update_graphics, size=self._update_graphics)
 
+    def reset(self):
+        """
+        Apaga el hover al instante, sin animación, y olvida que el mouse estaba
+        encima. Para widgets reutilizados: el próximo movimiento del mouse lo
+        recalcula.
+        """
+        Clock.unschedule(self.update_animation)
+        self._active = False
+        self.alpha_color = 0.0
+        self._color.a = 0.0
+
     # Funciones de Dibujo y Actualización -----------------------------------------------
     def _draw(self):
         cc = self._widget.theme.colors['hotlight_border']

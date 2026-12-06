@@ -111,6 +111,9 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         # Debe fijarse antes de populate_md_lines (cada fila lo toma al crearse).
         self.editor_placement = kwargs.pop('editor_placement',
                                            EDITOR_PLACEMENT_OVERLAY)
+        # Búsqueda vigente (T5): las filas reciclables la consultan al rebindear.
+        self._search_needle = None
+        self._search_case = False
         # self.md_document: Optional[MDDocument] = None  md_document esta en state_manager?
         self.last_scroll_y = 1.0
         # Columna objetivo del cursor en edición (goal column): se mantiene al
@@ -363,6 +366,9 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         self._kbd_active = False
         # El historial de undo/redo es por documento: empezar limpio (como V1)
         self.undo_manager.clear_stack()
+        # Documento nuevo: la búsqueda anterior ya no rige
+        self._search_needle = None
+        self._search_case = False
 
         for line_state in self.state_manager.get_line_states():
             line_widget = self._create_line_widget(line_state)
@@ -389,12 +395,18 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         line_widget.on_edit_commit = self._on_line_edit_commit
         line_widget.on_edit_undo = self._on_edit_undo
         line_widget.on_row_height = self._on_line_row_height
+        line_widget.search_highlighter = self._apply_cached_search_highlight
         if line_state.visible:
             # El label pudo nacer ya con su alto final (sin disparar un
             # cambio de altura que active el callback): reportarlo una vez
             # ahora que el callback ya está cableado (T5).
             self._on_line_row_height(line_state.index, line_widget.height)
         return line_widget
+
+    def _apply_cached_search_highlight(self, markup_text):
+        """Aplica a `markup_text` el resaltado de la búsqueda vigente (cacheada)."""
+        return self._highlight_matches(markup_text, self._search_needle,
+                                       self._search_case)
 
     def _on_line_row_height(self, index, height):
         """La fila `index` (visible) reportó su alto real: lo delega al StateManager."""
@@ -506,6 +518,9 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             if w is not target_widget:
                 w.unselect('fade')
         self._selected_set = set()
+        # Con target None nadie re-sincroniza: sin esto los flags `selected`
+        # quedaban en True sin verde (Hallazgo 5 de T5).
+        self._sync_selected_flags()
         self._selection_anchor = None
         self.active_line_widget = None
         if target is not None:
@@ -1649,6 +1664,8 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         Es una operación de VISTA (como el Filtro): no toca el documento ni pasa
         por deshacer/rehacer.
         """
+        self._search_needle = needle or None
+        self._search_case = case_sensitive
         total = self.state_manager.get_total_lines()
         cmp_needle = needle if case_sensitive else (needle or '').lower()
         count = 0
@@ -1665,6 +1682,7 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
 
     def clear_search_highlight(self):
         """Quita el resaltado de búsqueda: todas las líneas vuelven a su label limpio."""
+        self._search_needle = None
         for i in range(self.state_manager.get_total_lines()):
             self.state_manager.set_search_match(i, False)
             self._refresh_line_label(i)
