@@ -20,17 +20,21 @@ Fecha: 2026-01-12
 Autor: Martin Pablo Bellanca
 """
 
+import math
+import os  # T5DBG
 import re
+import time  # T5DBG
+from bisect import bisect_right
 from contextlib import contextmanager
 from typing import Optional
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.behaviors import FocusBehavior
 from kivy.core.window import Window
-from kivy.properties import ObjectProperty
+from kivy.properties import ObjectProperty, NumericProperty
+from kivy.animation import Animation
 from kivy.logger import Logger
 from kivy.clock import Clock
 from kivy.metrics import dp
-from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.widget import Widget
 from kivy.graphics import Color, Line
 
@@ -43,6 +47,10 @@ from kivy_mpbe_widgets.wg_markdown2.widgets.md_document_line import (
 
 # Importar componentes core
 from ..core.state_manager import DocumentStateManager as StateManager
+from ..core.recycling import (
+    plan_recycle, limitar_entradas, scroll_y_for_top, top_px_for_scroll,
+    scroll_alignment, aligned_top,
+)
 from ..core.recycle_box_layout import RecycleBoxLayout  # Version a Futuro
 # from ..core.list_box_layout import ListBoxLayout  # Voy a usar BoxLayout por ahora para simplificar (Etapa I)
 from ..core.undo_commands import (
@@ -55,6 +63,18 @@ from kivy_mpbe_widgets.wg_undo.undo_manager import UndoManager
 
 # Importar MDDocument
 from helpers_mpbe.markdown_document.md_document import MDDocument, MDLine
+
+
+def _t5dbg_float_env(nombre):  # T5DBG
+    """Lee una variable de entorno como float (acepta 'inf'); None si falta o es inválida."""  # T5DBG
+    valor = os.environ.get(nombre)  # T5DBG
+    if not valor:  # T5DBG
+        return None  # T5DBG
+    try:  # T5DBG
+        return float(valor)  # T5DBG
+    except ValueError:  # T5DBG
+        Logger.warning(f"T5DBG: {nombre}={valor!r} inválido, se ignora")  # T5DBG
+        return None  # T5DBG
 
 
 class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
@@ -88,6 +108,18 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
 
     # Kivy properties
     theme = ObjectProperty(None)
+    # Progreso (0..1) de la animación del scroll a una línea (`_scroll_to_line`).
+    _anim_scroll_t = NumericProperty(0.0)
+    # Padding efectivo del scroll a una línea: es el de la llamada anterior
+    # `scroll_to(widget, padding=dp(10))`, porque Kivy aplica `dp()` otra vez
+    # dentro de `scroll_to` (de ahí el dp(dp(10))).
+    _SCROLL_PAD = dp(dp(10))
+    # Máximo de filas del margen que entran al rango por frame (T5 ítem 3.13,
+    # llenado progresivo). Las del viewport y las pineadas no esperan: entran
+    # siempre, aunque pasen el cupo. Mientras hay un salto animado el cupo del
+    # margen es 0: el ancla no corrige durante la animación y una fila del
+    # margen que entra en un frame sin paso de scroll movería lo que se ve.
+    _CUPO_FILAS_POR_FRAME = 16
 
     def __init__(self, **kwargs):
         """
@@ -111,6 +143,21 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         # Debe fijarse antes de populate_md_lines (cada fila lo toma al crearse).
         self.editor_placement = kwargs.pop('editor_placement',
                                            EDITOR_PLACEMENT_OVERLAY)
+        # Config (T5 Etapa 3): margen del rango de filas reales, en pantallas
+        # (múltiplos del alto del viewport) por arriba y por abajo. Sólo las
+        # líneas dentro de viewport ± margen son filas reales; el resto no tiene
+        # widget (el contenedor sólo tiene filas reales). Honrada como kwarg:
+        # MDDocumentEditor(viewport_buffer_screens=1.0).
+        # Default `math.inf` = SIN límite (todas las filas reales, como antes del
+        # reciclado) hasta cerrar la Etapa 4 de T5: entrar a editar una línea no
+        # realizada necesita el ítem 4.3 (Hallazgo 10). Decisión de MB 2026-12-06.
+        self.viewport_buffer_screens = kwargs.pop('viewport_buffer_screens',
+                                                  math.inf)
+        _dbg = _t5dbg_float_env('T5DBG_BUFFER')  # T5DBG
+        if _dbg is not None:  # T5DBG
+            self.viewport_buffer_screens = _dbg  # T5DBG
+        if os.environ.get('T5DBG_PLACEMENT') == EDITOR_PLACEMENT_BELOW:  # T5DBG
+            self.editor_placement = EDITOR_PLACEMENT_BELOW  # T5DBG
         # Búsqueda vigente (T5): las filas reciclables la consultan al rebindear.
         self._search_needle = None
         self._search_case = False
@@ -180,44 +227,60 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         # self.doc_lines_layout = ListBoxLayout(  # Versión Actual
         #     state_manager=self.state_manager
         # )
-        self.doc_lines_layout = BoxLayout(  # Versión Actual
-            orientation='vertical', size_hint_y=None, spacing=0, padding=0
-        )
-        # El layout de líneas crece con su contenido (para poder desplazarlo).
-        self.doc_lines_layout.bind(
-            minimum_height=self.doc_lines_layout.setter('height'))
+        # Contenedor de filas reales (T5 Etapa 3, ítem 3.9): un Widget SIN layout,
+        # hijo directo del ScrollView, con SÓLO las filas reales. Cada fila se
+        # ubica a mano donde dice la geometría del StateManager (`_ubicar_filas`).
+        # Su alto es max(alto total, alto del viewport): con contenido más corto
+        # que la pantalla las líneas quedan arriba. El ScrollView deja el
+        # viewport en (0, 0) y scrollea con una traslación, así que las
+        # coordenadas de las filas son relativas a (0, 0) del contenedor.
+        self.doc_lines_layout = Widget(size_hint_y=None, height=self.height)
+        # El ancho lo pone el ScrollView (size_hint_x=1); cada fila lo copia.
+        self.doc_lines_layout.bind(width=self._on_ancho_contenedor)
 
-        # Espaciador que absorbe el sobrante cuando el contenido (documento chico
-        # o resultado de filtro) es más corto que el viewport, empujando las
-        # líneas hacia ARRIBA (si no, un BoxLayout vertical empaqueta los hijos de
-        # alto fijo hacia abajo y el contenido queda anclado al fondo).
-        self._bottom_spacer = Widget(size_hint_y=None, height=0)
+        # Filas reales: LineState -> MDDocumentLine (T5 Etapa 3). LineState no
+        # define __eq__: hashea por identidad, sirve de clave. Una fila es
+        # HUÉRFANA si su estado ya no está en el StateManager (línea borrada, o
+        # documento nuevo cuya geometría se recalcula mientras `_filas` todavía
+        # tiene las filas del viejo): los recorridos que usan la geometría la
+        # saltean.
+        self._filas = {}
+        # Refresco coalescido (uno por frame) de las filas realizadas.
+        self._refresh_trigger = Clock.create_trigger(self._do_refresh, -1)
+        # Filas sobrantes del frame (T5 ítem 3.11): las que un refresco sacó de
+        # `_filas` pero siguen en el contenedor (sin ubicar y con el hover
+        # vivo), para que un refresco posterior del mismo frame las rebindee en
+        # vez de crear otras. Se liberan al terminar los refrescos del frame;
+        # si hay llenado pendiente (ítem 3.13) no se liberan: se sacan del
+        # contenedor (sin `release()`, fuera de pantalla) y quedan acá para
+        # rebindearse en los frames siguientes.
+        self._sobrantes = []
+        self._sobrantes_trigger = Clock.create_trigger(self._liberar_sobrantes, -1)
+        # Llenado progresivo del margen (T5 ítem 3.13): hay líneas del rango
+        # deseado diferidas por el cupo de entradas por frame.
+        self._llenado_pendiente = False
+        # Filas que entraron al rango en el frame `_frame_entradas`
+        # (`Clock.frames`); el contador se resetea cuando cambia el frame.
+        self._entradas_frame = 0
+        self._frame_entradas = -1
+        # Timeout 0: armado durante las rondas -1, corre en el frame SIGUIENTE.
+        self._llenado_trigger = Clock.create_trigger(self._continuar_llenado, 0)
+        # Ancla de scroll (sólo con margen finito): (LineState, offset en px) de
+        # la línea que cruza el borde superior del viewport.
+        self._ancla = None
+        self._corrigiendo_ancla = False   # el cambio de scroll_y es una corrección
+        self._scroll_animando = False     # hay un salto animado en curso
+        # Salto animado (px) hacia una línea: (LineState destino, modo, top inicial)
+        self._scroll_anim = None
 
-        # Contenido del ScrollView: [líneas] arriba, [espaciador] abajo. En un
-        # BoxLayout vertical el primer hijo agregado queda ARRIBA, así que las
-        # líneas van primero y el espaciador después. `doc_lines_layout` sigue
-        # conteniendo SOLO filas (la matemática de índices no se ve afectada).
-        self._scroll_content = BoxLayout(orientation='vertical', size_hint_y=None)
-        self._scroll_content.bind(
-            minimum_height=self._scroll_content.setter('height'))
-        self._scroll_content.add_widget(self.doc_lines_layout)
-        self._scroll_content.add_widget(self._bottom_spacer)
-
-        # Lista de MDDocumentLine en orden del documento (índice == posición).
-        # Lista (no dict) para que insertar/borrar/mover corran los índices
-        # solos (Inc 3c). Poblada en populate_md_lines.
-        self._line_widgets = []
-
-        self.add_widget(self._scroll_content)
+        self.add_widget(self.doc_lines_layout)
 
         # ====================================================================
         # Bind eventos
         # ====================================================================
         self.bind(scroll_y=self._on_scroll)
         self.bind(size=self._on_size_changed)
-        # Alto del espaciador = sobrante del viewport sobre el contenido.
-        self.bind(height=self._sync_bottom_spacer)
-        self.doc_lines_layout.bind(height=self._sync_bottom_spacer)
+        self.bind(_anim_scroll_t=self._on_anim_scroll_t)
 
         # Eventos estructurales del StateManager: el editor mantiene sus filas
         # y el layout en sync con inserciones/borrados/movimientos (Inc 3c).
@@ -225,7 +288,12 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
             on_line_added=self._on_line_added,
             on_line_removed=self._on_line_removed,
             on_line_moved=self._on_line_moved,
+            # Reciclado (T5 Etapa 3): se recalculó la geometría (reubicar filas,
+            # ancla de scroll y rango) y cambia la activa / la edición (pineadas).
+            on_geometry_changed=self._on_geometry_changed,
+            on_line_state_changed=self._on_line_state_changed,
         )
+        self._t5dbg_init()  # T5DBG
 
         # Teclado a nivel Window (enfoque robusto, como el editor viejo): así la
         # navegación no depende de que el widget tenga el foco de Kivy (evita que
@@ -289,29 +357,85 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         if hasattr(self, '_focus_frame'):
             self._focus_frame.rectangle = (self.x, self.y, self.width, self.height)
 
-    def _sync_bottom_spacer(self, *args):
+    def _alto_contenedor(self) -> float:
+        """Alto que corresponde al contenedor: max(alto total, alto del viewport)."""
+        return max(self.state_manager.total_height, self.height)
+
+    def _on_ancho_contenedor(self, contenedor, ancho):
+        """El ScrollView cambió el ancho del contenedor: las filas lo copian."""
+        self._ubicar_filas()
+
+    def _es_huerfana(self, estado) -> bool:
+        """True si `estado` ya no es el LineState de su índice en el StateManager."""
+        sm = self.state_manager
+        return not (0 <= estado.index < sm.get_total_lines()
+                    and sm.get_state(estado.index) is estado)
+
+    def _ubicar_filas(self):
         """
-        Alto del espaciador inferior = sobrante del viewport sobre el contenido de
-        líneas (0 si el contenido es más alto). Con contenido más corto que la
-        pantalla empuja las líneas hacia arriba; con contenido más alto no ocupa
-        nada y el scroll funciona normal.
+        Ubica cada fila real donde dice la geometría del StateManager: ancho del
+        contenedor y borde superior = alto del contenedor - `y_position`. Recorre
+        sólo las filas reales (nunca todas las líneas) y saltea las huérfanas.
+        Una fila filtrada ya tiene alto 0 y opacity 0: queda donde esté.
         """
-        if self.doc_lines_layout is not None and self._bottom_spacer is not None:
-            self._bottom_spacer.height = max(
-                0, self.height - self.doc_lines_layout.height)
+        contenedor = self.doc_lines_layout
+        if contenedor is None:
+            return
+        alto = contenedor.height
+        ancho = contenedor.width
+        for estado, fila in self._filas.items():
+            if self._es_huerfana(estado):
+                continue
+            fila.x = 0
+            fila.width = ancho
+            if estado.visible:
+                fila.top = alto - estado.y_position
+
+    def _agregar_fila(self, estado):
+        """
+        Crea la fila de `estado` (ya con el ancho del contenedor, para que el
+        label no envuelva primero a 100 px), la agrega al contenedor y a
+        `_filas`. NO la ubica (lo hace `_ubicar_filas` en el mismo refresco).
+        """
+        fila = self._create_line_widget(estado)
+        self._filas[estado] = fila
+        self.doc_lines_layout.add_widget(fila)
+        return fila
+
+    def _soltar_fila(self, fila):
+        """Libera una fila (desbindea eventos globales) y la saca del contenedor."""
+        fila.release()
+        self.doc_lines_layout.remove_widget(fila)
+        if self.active_line_widget is fila:
+            self.active_line_widget = None
+
+    def _cancelar_scroll_animado(self):
+        """Cancela un scroll animado en curso a una línea (sin mover nada más)."""
+        Animation.cancel_all(self, '_anim_scroll_t')
+        self._scroll_anim = None
+        self._scroll_animando = False
 
     def _release_line_widgets(self):
         """
-        Descarta todas las filas de línea: desbindea sus eventos globales
-        (Window.mouse_pos del hover, Window.on_key_down de la edición) y
-        limpia el layout, el mapa y la referencia a la fila activa.
+        Descarta todas las filas de línea: desbindea los eventos globales de las
+        filas (Window.mouse_pos del hover, Window.on_key_down de la edición) y
+        limpia el contenedor, `_filas`, el scroll animado en curso y la
+        referencia a la fila activa.
         Evita fugas de binds al repoblar el documento.
         """
-        for line_widget in self._line_widgets:
-            line_widget.release()
+        for fila in self._filas.values():
+            fila.release()
+        for fila in self._sobrantes:
+            fila.release()
+        self._sobrantes = []
+        self._sobrantes_trigger.cancel()
+        self._llenado_trigger.cancel()
+        self._llenado_pendiente = False
         if self.doc_lines_layout:
             self.doc_lines_layout.clear_widgets()
-        self._line_widgets = []
+        self._filas = {}
+        self._cancelar_scroll_animado()
+        self._ancla = None
         self.active_line_widget = None
         self._selected_set = set()
         self._selection_anchor = None
@@ -355,13 +479,16 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
 
         md_lines = md_document.md_lines
 
+        t0 = time.perf_counter()  # T5DBG
         # FASE 1: Inicializar estados en el StateManager (crea un LineState por línea)
         self.state_manager.set_document(md_document)
         Logger.info(f"MDDocumentEditorV2: Initialized {len(md_lines)} line states")
 
         # FASE 2: Construir las filas UNA sola vez, atadas a su LineState.
         # Descartar lo anterior (desbindea eventos globales; no duplicar, Inc 0).
+        t_lib = time.perf_counter()  # T5DBG
         self._release_line_widgets()
+        t_lib = time.perf_counter() - t_lib  # T5DBG
         # El teclado del documento se re-activa al activar una línea del nuevo doc
         self._kbd_active = False
         # El historial de undo/redo es por documento: empezar limpio (como V1)
@@ -370,10 +497,28 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         self._search_needle = None
         self._search_case = False
 
+        # T5 Etapa 3: fila real sólo para las líneas del rango inicial (viewport
+        # ± margen); el resto no tiene widget. Con margen infinito el rango son
+        # TODAS las líneas y no hay que consultar la geometría.
+        if self._margen_finito():
+            rango = set(self.state_manager.get_visible_in_viewport(
+                self.scroll_y, self.height, self.viewport_buffer_screens))
+        else:
+            rango = None
         for line_state in self.state_manager.get_line_states():
-            line_widget = self._create_line_widget(line_state)
-            self.doc_lines_layout.add_widget(line_widget)
-            self._line_widgets.append(line_widget)
+            if rango is None or line_state.index in rango:
+                self._agregar_fila(line_state)
+
+        # Alto del contenedor y ubicación de las filas por la geometría. Con
+        # margen finito, además, el ancla del scroll actual (para que realizar
+        # filas no desplace lo que se ve) y un refresco (la geometría real de
+        # las filas recién creadas pudo correr el rango).
+        self.doc_lines_layout.height = self._alto_contenedor()
+        self._ubicar_filas()
+        if self._margen_finito():
+            self._registrar_ancla(self.scroll_y)
+        self._refresh_visible_widgets()
+        self._t5dbg_load(t0, t_lib, len(md_lines))  # T5DBG
 
         Logger.info(f"MDDocumentEditorV2: Document populated with {len(md_lines)} lines")
 
@@ -381,9 +526,14 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         """
         Crea una fila MDDocumentLine para `line_state` y le cablea los callbacks
         del coordinador (navegación entre líneas en edición y tipeo en vivo).
-        No la agrega al layout ni a _line_widgets (eso lo hace quien llama).
+        No la agrega al contenedor ni a `_filas` (eso lo hace quien llama).
+        Al final la pinta desde el estado (selección, coincidencia de búsqueda,
+        filtro), igual que una fila rebindeada (T5 Etapa 3).
         """
-        line_widget = MDDocumentLine(line_state, placement=self.editor_placement)
+        line_widget = MDDocumentLine(
+            line_state, placement=self.editor_placement,
+            width=self.doc_lines_layout.width)
+        self._t5dbg_cont['creadas'] += 1  # T5DBG
         line_widget.on_edit_nav = self._on_line_edit_nav
         line_widget.on_edit_text = self._on_line_edit_text
         line_widget.on_edit_split = self._on_line_edit_split
@@ -396,6 +546,13 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         line_widget.on_edit_undo = self._on_edit_undo
         line_widget.on_row_height = self._on_line_row_height
         line_widget.search_highlighter = self._apply_cached_search_highlight
+        # Ancho real YA: sin esto el label nace a 100 px, envuelve de más y
+        # reporta un alto inflado hasta que corren los layouts del frame siguiente.
+        line_widget.do_layout()
+        line_widget._cell.do_layout()
+        if hasattr(line_widget.label, 'texture_update'):  # el separador no es Label
+            line_widget.label.texture_update()
+        line_widget.paint_from_state()
         if line_state.visible:
             # El label pudo nacer ya con su alto final (sin disparar un
             # cambio de altura que active el callback): reportarlo una vez
@@ -449,8 +606,10 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         undo/redo porque `update_line_text` sólo re-renderiza el label cuando
         cambia el TIPO de línea; para cambios de texto del mismo tipo, el refresco
         del label lo hace normalmente la propia fila en vivo, que aquí no ocurre.
+        Sólo recorre las filas realizadas (T5 Etapa 3).
         """
-        for line_widget in self._line_widgets:
+        # Sólo filas realizadas: las demás se pintan desde el estado al realizarse
+        for line_widget in self._filas.values():
             md_line = line_widget.line_state.md_line
             if md_line is not None:
                 line_widget.label.md_text = md_line.md_text
@@ -514,7 +673,7 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         """
         target_widget = (self.get_line_widget(target)
                          if target is not None else None)
-        for w in self._line_widgets:
+        for w in self._filas.values():  # sólo filas realizadas (T5 Etapa 3)
             if w is not target_widget:
                 w.unselect('fade')
         self._selected_set = set()
@@ -678,13 +837,6 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
                 line_widget.editor.cursor = (join_col, 0)
                 line_widget.reset_edit_baseline(joined)
 
-    def _layout_kivy_index(self, doc_index: int) -> int:
-        """
-        Convierte un índice de documento (0 = arriba) al índice de `add_widget`
-        del BoxLayout (los children están en orden inverso al visual).
-        """
-        return len(self.doc_lines_layout.children) - doc_index
-
     # ========================================================================
     # CARGA DE DOCUMENTO
     # ========================================================================
@@ -733,12 +885,18 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         """
         Evento disparado cuando cambia scroll_y.
 
-        Throttling: Solo procesa si el cambio es significativo.
+        Con margen finito registra el ancla de scroll en CADA cambio (antes del
+        throttle), salvo que el cambio sea una corrección del propio ancla.
+        Throttling del refresco: solo procesa si el cambio es significativo.
 
         Args:
             instance: self
             value: Nuevo scroll_y (0.0-1.0)
         """
+        if self._margen_finito() and not self._corrigiendo_ancla:
+            self._registrar_ancla(value)
+            self._t5dbg_reset_base = True  # T5DBG
+
         # Throttling: Ignorar cambios muy pequeños
         if abs(value - self.last_scroll_y) < 0.001:
             return
@@ -760,37 +918,323 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         """
         Logger.debug(f"MDDocumentEditor: Size changed to {value}")
 
+        # El contenedor mide al menos lo que el viewport, y las filas toman el
+        # ancho del contenedor
+        self.doc_lines_layout.height = self._alto_contenedor()
+        self._ubicar_filas()
+
+        # Con otro alto de viewport el borde superior cae en otra línea
+        if self._margen_finito():
+            self._registrar_ancla(self.scroll_y)
+            self._t5dbg_reset_base = True  # T5DBG
+
         # Recalcular widgets visibles (viewport_height cambió)
         self._refresh_visible_widgets()
+
+    def _on_geometry_changed(self, state_manager):
+        """
+        El StateManager recalculó la geometría por completo (aunque el alto total
+        no haya cambiado): se reubican las filas, el rango pudo moverse y, con
+        margen finito, hay que mantener lo que se ve.
+
+        Al realizar líneas de alto estimado cambia el alto total y el ScrollView
+        (que guarda la posición como fracción) mostraría otra zona: se reubica
+        `scroll_y` para que el ancla quede donde estaba. No corrige durante un
+        salto animado de scroll (la animación persigue a su línea destino).
+        """
+        self.doc_lines_layout.height = self._alto_contenedor()
+        self._ubicar_filas()
+        if self._margen_finito() and not self._scroll_animando:
+            ancla = self._ancla
+            if ancla is not None:
+                estado, offset = ancla
+                if (0 <= estado.index < state_manager.get_total_lines()
+                        and state_manager.get_state(estado.index) is estado
+                        and estado.visible):
+                    nuevo = scroll_y_for_top(
+                        estado.y_position + offset,
+                        self.doc_lines_layout.height, self.height)
+                    if abs(nuevo - self.scroll_y) > 1e-9:
+                        self._corrigiendo_ancla = True
+                        try:
+                            self.scroll_y = nuevo
+                        finally:
+                            self._corrigiendo_ancla = False
+                        self.last_scroll_y = self.scroll_y
+        self._refresh_visible_widgets()
+
+    def _on_line_state_changed(self, state_manager, event):
+        """
+        Cambió algún estado de línea: sólo 'active' y 'editing' importan al
+        reciclado (definen las filas pineadas). NUNCA reaccionar al hover.
+        """
+        if not event.changed_attributes.isdisjoint(('active', 'editing')):
+            self._refresh_visible_widgets()
+
+    # ========================================================================
+    # ANCLA DE SCROLL (T5 Etapa 3, ítem F) — sólo con margen finito
+    # ========================================================================
+
+    def _registrar_ancla(self, scroll_y):
+        """
+        Registra el ancla = (LineState de la primera línea visible que cruza el
+        borde superior del viewport, offset en px dentro de ella) para `scroll_y`.
+        Usa la geometría del StateManager TAL COMO ESTÁ (sin `flush_geometry()`):
+        tiene que corresponder a lo que se ve en pantalla ahora. Bisección sobre
+        las líneas visibles ordenadas.
+        """
+        sm = self.state_manager
+        estados = sm.get_line_states()
+        if not estados:
+            self._ancla = None
+            return
+        if sm.get_visible_lines_count() == len(estados):
+            candidatas = range(len(estados))  # sin filtro: todas, ya ordenadas
+        else:
+            candidatas = sorted(sm.get_visible_indices())
+        if not candidatas:
+            self._ancla = None
+            return
+        # El ScrollView convierte scroll_y con el alto de su hijo: el contenedor
+        top = top_px_for_scroll(scroll_y, self.doc_lines_layout.height,
+                                self.height)
+        pos = bisect_right(candidatas, top,
+                           key=lambda i: estados[i].y_position)
+        estado = estados[candidatas[max(0, pos - 1)]]
+        self._ancla = (estado, top - estado.y_position)
+
+    def _fin_scroll_animado(self, *args):
+        """
+        Terminó el salto animado de `_scroll_to_line` (~0,2 s): se ubica el
+        destino exacto con la geometría actual (sin animar) y, con margen
+        finito, se re-registra el ancla.
+        """
+        self._scroll_animando = False
+        self._mover_scroll_animado(1.0)
+        self._scroll_anim = None
+        if self._margen_finito():
+            self._registrar_ancla(self.scroll_y)
 
     # ========================================================================
     # ACTUALIZACIÓN DE VIEWPORT
     # ========================================================================
 
+    def _margen_finito(self) -> bool:
+        """False con margen infinito: todas las filas reales, sin reciclado."""
+        return not math.isinf(self.viewport_buffer_screens)
+
     def _refresh_visible_widgets(self):
         """
-        FUNCIÓN ÚNICA que actualiza widgets visibles.
+        FUNCIÓN ÚNICA que pide actualizar las filas realizadas (T5 Etapa 3).
+
+        Sólo AGENDA un refresco coalescido (uno por frame; `_do_refresh`).
 
         Llamada en:
-        - Scroll
+        - Scroll (con su throttle)
         - Resize de ventana
+        - Recálculo de la geometría
+        - Eventos estructurales (insert / delete / move de líneas)
+        - Cambio de la línea activa o de la edición (pineadas)
         - Carga de documento
-        - Insert/Delete línea (Etapa II)
-        - Aplicar filtro (Etapa II)
-
-        Pasos:
-        1. Obtener scroll_y y viewport_height actuales
-        2. Preguntar a StateManager qué líneas renderizar
-        3. Delegar actualización a RecycleBoxLayout
         """
-        # Inc 0: todas las filas viven en el BoxLayout y el ScrollView las
-        # desplaza; no hace falta crear/recrear widgets al scrollear (eso era lo
-        # que duplicaba las líneas). El reciclaje real por viewport (mostrar sólo
-        # las visibles) queda como optimización para un incremento posterior.
-        #
-        # TODO (post Etapa II): usar state_manager.get_visible_in_viewport(...)
-        # para mostrar/ocultar o reciclar sólo las filas dentro del viewport.
-        return
+        self._t5dbg_programar_check()  # T5DBG
+        # Sin límite y todo realizado: no hay nada que reciclar
+        if (not self._margen_finito()
+                and len(self._filas) == self.state_manager.get_total_lines()):
+            return
+        self._refresh_trigger()
+
+    def _rango_deseado(self) -> set:
+        """Índices de las líneas que deben tener fila: viewport ± margen."""
+        if not self._margen_finito():
+            # todas, incluidas las filtradas
+            return set(range(self.state_manager.get_total_lines()))
+        return set(self.state_manager.get_visible_in_viewport(
+            self.scroll_y, self.height, self.viewport_buffer_screens))
+
+    def _indices_pineados(self) -> set:
+        """Líneas cuya fila nunca se recicla: la activa y toda fila en edición."""
+        pineados = set()
+        activa = self.state_manager.get_active_index()
+        if activa is not None:
+            pineados.add(activa)
+        for estado in self._filas:
+            if estado.editing and not self._es_huerfana(estado):
+                pineados.add(estado.index)
+        return pineados
+
+    def _liberar_huerfanas(self):
+        """Libera las filas cuyo estado ya no está en el StateManager."""
+        for estado in [e for e in self._filas if self._es_huerfana(e)]:
+            self._soltar_fila(self._filas.pop(estado))
+            self._t5dbg_cont['liberadas'] += 1  # T5DBG
+
+    def _do_refresh(self, dt):
+        """
+        Refresco coalescido: lleva las filas realizadas al rango deseado.
+
+        wanted = viewport ± margen; pinned = activa + filas en edición;
+        realized = filas actuales. `plan_recycle` decide qué conservar, reusar
+        (rebind), crear o liberar; acá sólo se aplica. Las filas que sobran se
+        sacan del contenedor.
+        """
+        sm = self.state_manager
+        total = sm.get_total_lines()
+        if total == 0:
+            self._llenado_pendiente = False
+            return  # sin documento
+        # Primero las huérfanas (línea borrada, o documento nuevo en carga)
+        self._liberar_huerfanas()
+        if not self._margen_finito() and len(self._filas) == total:
+            self._llenado_pendiente = False
+            return  # sin límite y todo realizado
+
+        wanted = self._rango_deseado()
+        pinned = self._indices_pineados()
+        realized = {estado.index for estado in self._filas}
+        entradas = 0
+        if self._margen_finito():
+            # Llenado progresivo (ítem 3.13): el viewport y las pineadas entran
+            # siempre; las del margen, mientras quede cupo en este frame.
+            if self._frame_entradas != Clock.frames:
+                self._frame_entradas = Clock.frames
+                self._entradas_frame = 0
+            nucleo = set(sm.get_visible_in_viewport(self.scroll_y, self.height, 0))
+            # Durante un salto animado el ancla no se aplica (la animación
+            # persigue a su línea destino): el margen espera a que termine y se
+            # llena con el ancla activa. Viewport y pineadas entran igual.
+            cupo = (0 if self._scroll_animando
+                    else self._CUPO_FILAS_POR_FRAME - self._entradas_frame)
+            wanted, diferidas = limitar_entradas(
+                realized, wanted, nucleo, pinned, cupo)
+            self._llenado_pendiente = bool(diferidas)
+            self._t5dbg_cont['diferidas'] += len(diferidas)  # T5DBG
+            if diferidas:
+                self._llenado_trigger()
+        else:
+            self._llenado_pendiente = False
+        plan = plan_recycle(realized, wanted, pinned)
+        crear = set(plan.create)
+
+        # Hueco conocido (ítem 4.3 de T5): una línea en edición sin fila. Se crea
+        # la fila (nace sin el editor montado). Con margen infinito no pasa.
+        activa = sm.get_active_index()
+        if activa is not None and activa not in realized:
+            estado_activo = sm.get_state(activa)
+            if estado_activo is not None and estado_activo.editing:
+                Logger.warning(
+                    f"MDDocumentEditor: línea {activa} en edición sin fila "
+                    f"(se crea; hueco conocido, T5 ítem 4.3)")
+                crear.add(activa)
+
+        for i in plan.release:
+            self._apartar_fila(sm.get_state(i))
+        for desde, hacia in plan.reuse:
+            self._reciclar_fila(sm.get_state(desde), sm.get_state(hacia))
+        entradas += len(plan.reuse)
+        for i in sorted(crear):
+            estado = sm.get_state(i)
+            if estado in self._filas:
+                continue
+            # Primero se intenta con una fila sobrante (rebind, más barato que
+            # crear); si no hay o la rechaza, se crea una nueva.
+            if self._sobrantes:
+                fila = self._sobrantes.pop()
+                if fila.rebind(estado):
+                    self._filas[estado] = fila
+                    if fila.parent is None:  # apartada fuera del contenedor
+                        self.doc_lines_layout.add_widget(fila)
+                    entradas += 1
+                    self._t5dbg_cont['rebind'] += 1  # T5DBG
+                    continue
+                self._t5dbg_cont['rechazados'] += 1  # T5DBG
+                self._soltar_fila(fila)
+                self._t5dbg_cont['liberadas'] += 1  # T5DBG
+            self._agregar_fila(estado)
+            entradas += 1
+
+        self._entradas_frame += entradas
+        self._ubicar_filas()
+        self.active_line_widget = (self.get_line_widget(activa)
+                                   if activa is not None else None)
+        # Si el llenado terminó sin liberaciones en este frame, las sobrantes
+        # apartadas quedarían sin liberar
+        if self._sobrantes and not self._llenado_pendiente:
+            self._sobrantes_trigger()
+        self._t5dbg_fin_refresh(wanted, pinned)  # T5DBG
+
+    # ---------------------------------------------------------------- filas
+    def _apartar_fila(self, estado):
+        """
+        Saca la fila de `estado` de `_filas` y la guarda como sobrante (T5 ítem
+        3.11). NO se llama `release()` ni `remove_widget()`: sigue en el
+        contenedor, sin ubicar y con el hover vivo, como cualquier fila del
+        margen. Arma la liberación de fin de frame.
+        """
+        fila = self._filas.pop(estado)
+        if self.active_line_widget is fila:
+            self.active_line_widget = None
+        self._sobrantes.append(fila)
+        self._sobrantes_trigger()
+
+    def _liberar_sobrantes(self, dt):
+        """
+        Libera las filas sobrantes cuando ya no quedan refrescos ni recálculos
+        de geometría pendientes en este frame (se re-arma y vuelve si los hay).
+
+        Con llenado progresivo pendiente (ítem 3.13) NO las libera: las saca del
+        contenedor sin `release()` (el hover no se puede reactivar después) y
+        las manda lejos de toda ventana, para que no se dibujen ni enciendan el
+        hover; los refrescos de los frames siguientes las rebindean.
+
+        No se puede esperar al próximo `Clock.tick`: Kivy procesa los
+        movimientos del mouse (SDL) ENTRE frames, después del dibujo y antes del
+        próximo tick, y el hover de una fila ya liberada (`release()`) no se
+        puede reactivar. Por eso se libera al final de las rondas `-1` del mismo
+        frame, antes del dibujo. Si el frame agota `Clock.max_iteration`, las
+        sobrantes sobreviven al siguiente y se comportan como filas del margen.
+        """
+        if not self._sobrantes:
+            return
+        if self._refresh_trigger.is_triggered or self.state_manager.geometry_dirty:
+            self._sobrantes_trigger()
+            return
+        if self._llenado_pendiente:
+            for fila in self._sobrantes:
+                if fila.parent is not None:
+                    fila.pos = (-1e6, -1e6)
+                    self.doc_lines_layout.remove_widget(fila)
+            return
+        sobrantes, self._sobrantes = self._sobrantes, []
+        for fila in sobrantes:
+            self._soltar_fila(fila)
+            self._t5dbg_cont['liberadas'] += 1  # T5DBG
+
+    def _continuar_llenado(self, dt):
+        """
+        Frame siguiente de un llenado progresivo: pide otro refresco. Si hay un
+        salto animado en curso espera (se re-arma frame a frame): sin ancla
+        activa, las filas del margen que entran moverían lo que se ve.
+        """
+        if self._scroll_animando:
+            self._llenado_trigger()
+            return
+        self._refresh_visible_widgets()
+
+    def _reciclar_fila(self, estado_viejo, estado_nuevo):
+        """
+        Reusa la fila de `estado_viejo` para `estado_nuevo` (rebind): la fila
+        sigue en el contenedor, sólo cambia su clave en `_filas`. Si el rebind se
+        rechaza (línea en edición), libera la fila y crea una nueva.
+        """
+        fila = self._filas.pop(estado_viejo)
+        if fila.rebind(estado_nuevo):
+            self._t5dbg_cont['rebind'] += 1  # T5DBG
+            self._filas[estado_nuevo] = fila
+        else:
+            self._t5dbg_cont['rechazados'] += 1  # T5DBG
+            self._soltar_fila(fila)
+            self._agregar_fila(estado_nuevo)
 
     # ========================================================================
     # EVENTOS DE MOUSE / ACTIVACIÓN POR CLICK (Inc 1)
@@ -876,23 +1320,27 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         return handled
 
     def _line_at(self, window_pos):
-        """Devuelve el MDDocumentLine bajo la posición (coords de ventana)."""
-        for child in self.doc_lines_layout.children:
-            if child.collide_point_to_window(*window_pos):
-                return child
+        """
+        Devuelve el MDDocumentLine bajo la posición (coords de ventana). Sólo
+        filas realizadas: las líneas sin fila no son clickeables (T5 Etapa 3).
+        """
+        for row in self._filas.values():
+            if row.collide_point_to_window(*window_pos):
+                return row
         return None
 
     def get_line_widget(self, index: int):
         """
-        Devuelve el widget MDDocumentLine de la línea `index`.
+        Devuelve el widget MDDocumentLine de la línea `index`, o None si la línea
+        no tiene fila realizada o no existe.
 
-        Punto único de acceso a los widgets de línea (groundwork para el
-        reciclado del Inc 5): hoy devuelve de la lista `_line_widgets`; en el
-        futuro, si la línea no está realizada, hará scroll + la creará.
+        Punto único de acceso a los widgets de línea (T5 Etapa 3): `_filas` mapea
+        cada LineState a su fila. Los llamadores ya toleran None.
         """
-        if 0 <= index < len(self._line_widgets):
-            return self._line_widgets[index]
-        return None
+        estado = self.state_manager.get_state(index)
+        if estado is None:
+            return None
+        return self._filas.get(estado)
 
     # ========================================================================
     # SINCRONIZACIÓN CON EVENTOS ESTRUCTURALES DEL STATEMANAGER (Inc 3c)
@@ -901,48 +1349,45 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
     def _on_line_added(self, state_manager, event):
         """
         Una línea nueva se insertó en el StateManager: crea su fila y la agrega
-        al layout y a `_line_widgets` en la posición correcta. El StateManager
-        ya reindexó los line_states; las filas siguientes ajustan su índice solas
+        al contenedor y a `_filas`. El StateManager ya reindexó los line_states y
+        recalculó la geometría (despachó on_geometry_changed) antes de este
+        evento; las filas siguientes ajustan su índice solas
         (MDDocumentLine.index está bindeado a line_state.index).
+
+        Crea SIEMPRE una fila real (T5 Etapa 3): partir una línea hace
+        `edit_line(index+1)` en el acto y necesita la fila; el refresco la recorta
+        después si queda fuera del rango.
         """
         index = event.index
-        line_widget = self._create_line_widget(event.line_state)
-        self.doc_lines_layout.add_widget(
-            line_widget, index=self._layout_kivy_index(index))
-        self._line_widgets.insert(index, line_widget)
+        self._agregar_fila(event.line_state)
+        self._ubicar_filas()
+        self._t5dbg_reset_base = True  # T5DBG
+        self._refresh_visible_widgets()
         Logger.debug(f"MDDocumentEditor: line widget added at {index}")
 
     def _on_line_removed(self, state_manager, event):
         """
-        Una línea se eliminó del StateManager: saca su fila del layout y de
-        `_line_widgets`, y la libera (desbindea eventos globales).
+        Una línea se eliminó del StateManager (que ya recalculó la geometría): su
+        fila quedó huérfana. Se liberan las huérfanas (desbindea eventos globales)
+        y se pide un refresco.
         """
         index = event.index
-        if not (0 <= index < len(self._line_widgets)):
-            return
-        line_widget = self._line_widgets.pop(index)
-        self.doc_lines_layout.remove_widget(line_widget)
-        line_widget.release()
-        if self.active_line_widget is line_widget:
-            self.active_line_widget = None
+        self._liberar_huerfanas()
+        self._t5dbg_reset_base = True  # T5DBG
+        self._refresh_visible_widgets()
         Logger.debug(f"MDDocumentEditor: line widget removed at {index}")
 
     def _on_line_moved(self, state_manager, event):
         """
-        Una línea se movió: reubica su fila en `_line_widgets` y en el layout.
+        Una línea se movió: las filas siguen a su LineState solas (el
+        StateManager ya recalculó la geometría); se reubican y se pide un
+        refresco.
         """
-        from_index = event.old_index
-        to_index = event.index
-        if not (0 <= from_index < len(self._line_widgets)):
-            return
-        line_widget = self._line_widgets.pop(from_index)
-        self._line_widgets.insert(to_index, line_widget)
-        # Reordenar en el layout: quitar y re-agregar en la posición destino
-        self.doc_lines_layout.remove_widget(line_widget)
-        self.doc_lines_layout.add_widget(
-            line_widget, index=self._layout_kivy_index(to_index))
+        self._ubicar_filas()
+        self._t5dbg_reset_base = True  # T5DBG
+        self._refresh_visible_widgets()
         Logger.debug(
-            f"MDDocumentEditor: line widget moved {from_index} -> {to_index}")
+            f"MDDocumentEditor: line widget moved {event.old_index} -> {event.index}")
 
     # ========================================================================
     # ACTIVACIÓN DE LÍNEA
@@ -1983,21 +2428,186 @@ class MDDocumentEditor(FocusBehavior, ScrollView, ThemableBehavior):
         """
         ref_h = 30.0
         active = self.state_manager.get_active_index()
-        widget = self.get_line_widget(active if active is not None else 0)
+        indice = active if active is not None else 0
+        widget = self.get_line_widget(indice)
         if widget is not None and widget.height > 0:
             ref_h = widget.height
+        else:
+            # Sin fila realizada (T5 Etapa 3): el alto del LineState de la línea
+            estado = self.state_manager.get_state(indice)
+            if estado is not None and estado.height > 0:
+                ref_h = estado.height
         return max(1, int(self.height / ref_h) - 1)
 
     def _scroll_to_line(self, index: int):
-        """Scrollea para que la línea `index` quede visible en el viewport."""
-        # Si el contenido entra completo en el viewport, no hay nada que
-        # scrollear. Además scroll_to con contenido más chico que el viewport
-        # divide por (alto_contenido - alto_viewport) < 0 y salta el documento.
-        if self.doc_lines_layout.height <= self.height:
+        """
+        Scrollea para que la línea `index` quede visible en el viewport, con la
+        geometría del StateManager (no con `ScrollView.scroll_to`: éste anima
+        hacia una fracción calculada con el alto total de ese momento y se
+        re-agenda si el layout está sucio; Hallazgo 13 de T5).
+
+        La animación (0,2 s, `out_quad`) es en px y persigue a la línea destino
+        aunque la geometría cambie en el camino. Misma regla de alineación y
+        padding que `scroll_to` (`scroll_alignment` / `aligned_top`).
+        """
+        sm = self.state_manager
+        estado = sm.get_state(index)
+        if estado is None:
             return
-        widget = self.get_line_widget(index)
-        if widget is not None:
-            self.scroll_to(widget, padding=dp(10), animate=True)
+        # Si la geometría estaba sucia, esto dispara on_geometry_changed y deja
+        # filas y ancla al día
+        sm.flush_geometry()
+        alto = self.doc_lines_layout.height
+        # Si el contenido entra completo en el viewport, no hay nada que
+        # scrollear (y el scroll_y no tiene recorrido).
+        if alto <= self.height:
+            return
+        top = top_px_for_scroll(self.scroll_y, alto, self.height)
+        modo = scroll_alignment(estado.y_position, estado.height, top,
+                                self.height)
+        if modo is None:
+            # Ya está a la vista: sólo se frena un scroll animado en curso
+            self._cancelar_scroll_animado()
+            return
+        self._scroll_anim = (estado, modo, top)
+        Animation.cancel_all(self, '_anim_scroll_t')
+        self._anim_scroll_t = 0
+        self._scroll_animando = True
+        anim = Animation(_anim_scroll_t=1, d=0.2, t='out_quad')
+        anim.bind(on_complete=self._fin_scroll_animado)
+        anim.start(self)
+
+    def _mover_scroll_animado(self, t):
+        """
+        Lleva el scroll al avance `t` (0..1) del salto animado hacia la línea
+        destino: interpola el borde superior del viewport desde el inicial hasta
+        el que alinea la línea con la geometría de AHORA. Es scroll intencional
+        (`_on_scroll` registra el ancla como siempre). Si el destino ya no está
+        en el StateManager cancela el salto.
+        """
+        if self._scroll_anim is None:
+            return
+        estado, modo, top_inicial = self._scroll_anim
+        if self._es_huerfana(estado):
+            self._cancelar_scroll_animado()
+            return
+        alto = self.doc_lines_layout.height
+        destino = aligned_top(modo, estado.y_position, estado.height,
+                              self.height, self._SCROLL_PAD, alto)
+        top = top_inicial + (destino - top_inicial) * t
+        self.scroll_y = scroll_y_for_top(top, alto, self.height)
+
+    def _on_anim_scroll_t(self, instancia, t):
+        """Paso de la animación del scroll a una línea."""
+        self._mover_scroll_animado(t)
+
+    # ==================================================================== T5DBG
+    # T5DBG: herramienta temporal de verificación de T5 Etapa 3 (retirar con grep T5DBG)
+    # ==================================================================== T5DBG
+    def _t5dbg_init(self):  # T5DBG
+        # contadores de la sesión y estado del control de saltos  # T5DBG
+        self._t5dbg_cont = {'creadas': 0, 'rebind': 0, 'rechazados': 0, 'liberadas': 0, 'diferidas': 0}  # T5DBG
+        self._t5dbg_max_filas = 0  # T5DBG
+        self._t5dbg_ultimo = (None, set())  # (wanted; None = todas, pinned) del último refresco  # T5DBG
+        self._t5dbg_salto_max = 0.0  # T5DBG
+        self._t5dbg_base = None  # (LineState ancla, y en ventana de su borde superior)  # T5DBG
+        self._t5dbg_reset_base = True  # T5DBG
+        self._t5dbg_check_ev = None  # T5DBG
+        Clock.schedule_interval(self._t5dbg_frame, 0)  # T5DBG
+    # T5DBG
+    def _t5dbg_load(self, t0, t_lib, n_lineas):  # T5DBG
+        # tiempos de carga: liberar doc anterior, fase sync, +1 frame y +2 frames  # T5DBG
+        t_sync = time.perf_counter() - t0  # T5DBG
+        def _f1(dt):  # T5DBG
+            t1 = time.perf_counter() - t0  # T5DBG
+            def _f2(dt2):  # T5DBG
+                t2 = time.perf_counter() - t0  # T5DBG
+                Logger.info(f"T5DBG load: {n_lineas} líneas, filas creadas={len(self._filas)}, "  # T5DBG
+                            f"liberar_anterior={t_lib:.3f}s sync={t_sync:.3f}s "  # T5DBG
+                            f"+1frame={t1:.3f}s +2frames={t2:.3f}s")  # T5DBG
+            Clock.schedule_once(_f2, 0)  # T5DBG
+        Clock.schedule_once(_f1, 0)  # T5DBG
+    # T5DBG
+    def _t5dbg_fin_refresh(self, wanted, pinned):  # T5DBG
+        # guarda el último rango y actualiza el máximo de filas reales  # T5DBG
+        self._t5dbg_ultimo = (wanted if self._margen_finito() else None, set(pinned))  # T5DBG
+        self._t5dbg_max_filas = max(self._t5dbg_max_filas, len(self._filas))  # T5DBG
+    # T5DBG
+    def _t5dbg_programar_check(self):  # T5DBG
+        # debounce: el control corre ~0,5 s después del último refresco  # T5DBG
+        if getattr(self, '_t5dbg_check_ev', None) is not None:  # T5DBG
+            self._t5dbg_check_ev.cancel()  # T5DBG
+        self._t5dbg_max_filas = max(getattr(self, '_t5dbg_max_filas', 0), len(self._filas))  # T5DBG
+        self._t5dbg_check_ev = Clock.schedule_once(self._t5dbg_check, 0.5)  # T5DBG
+    # T5DBG
+    def _t5dbg_frame(self, dt):  # T5DBG
+        # salto de scroll medido con la posición REAL (en ventana) de la fila de la línea ancla:  # T5DBG
+        # sin scroll intencional desde el frame anterior, su borde superior no debería moverse  # T5DBG
+        if not self._margen_finito() or self._ancla is None:  # T5DBG
+            self._t5dbg_base = None  # T5DBG
+            return  # T5DBG
+        estado = self._ancla[0]  # T5DBG
+        slot = self.get_line_widget(estado.index)  # T5DBG
+        if slot is None or slot.line_state is not estado:  # T5DBG
+            self._t5dbg_base = None  # T5DBG
+            return  # T5DBG
+        y = slot.to_window(slot.x, slot.top)[1]  # T5DBG
+        base = self._t5dbg_base  # T5DBG
+        if not self._t5dbg_reset_base and base is not None and base[0] is estado:  # T5DBG
+            self._t5dbg_salto_max = max(self._t5dbg_salto_max, abs(y - base[1]))  # T5DBG
+        self._t5dbg_reset_base = False  # T5DBG
+        self._t5dbg_base = (estado, y)  # T5DBG
+    # T5DBG
+    def _t5dbg_check(self, dt):  # T5DBG
+        # control de coherencia (a)-(d) + resumen  # T5DBG
+        self._t5dbg_check_ev = None  # T5DBG
+        sm = self.state_manager  # T5DBG
+        sm.flush_geometry()  # T5DBG
+        total = sm.get_total_lines()  # T5DBG
+        contenedor = self.doc_lines_layout  # T5DBG
+        alto = contenedor.height  # T5DBG
+        fallas = []  # T5DBG
+        esperadas = list(self._filas.values()) + [s for s in self._sobrantes if s.parent is contenedor]  # T5DBG
+        if set(contenedor.children) != set(esperadas) or len(contenedor.children) != len(esperadas):  # T5DBG
+            fallas.append(f"(a) hijos={len(contenedor.children)} filas={len(self._filas)} distintos")  # T5DBG
+        if self._sobrantes:  # T5DBG
+            fallas.append(f"(a) sobrantes sin liberar: {len(self._sobrantes)}")  # T5DBG
+        if self._llenado_pendiente:  # T5DBG
+            fallas.append("(c) llenado pendiente")  # T5DBG
+        for estado, fila in self._filas.items():  # T5DBG
+            if self._es_huerfana(estado) or fila.line_state is not estado:  # T5DBG
+                fallas.append(f"(a) clave inválida o fila con otro line_state (clave idx {estado.index})")  # T5DBG
+                continue  # T5DBG
+            if estado.visible:  # T5DBG
+                if abs(fila.top - (alto - estado.y_position)) > 0.5:  # T5DBG
+                    fallas.append(f"(b) fila {estado.index} top={fila.top:.1f} esperado={alto - estado.y_position:.1f}")  # T5DBG
+                elif abs(fila.height - estado.height) > 0.5:  # T5DBG
+                    fallas.append(f"(b) fila {estado.index} height={fila.height:.1f} estado={estado.height:.1f}")  # T5DBG
+        wanted, pinned = self._t5dbg_ultimo  # T5DBG
+        realizadas = {f.line_state.index for f in self._filas.values()}  # T5DBG
+        if wanted is None:  # T5DBG
+            wanted_c = set(range(total))  # T5DBG
+        else:  # T5DBG
+            wanted_c = wanted  # T5DBG
+        if not wanted_c <= realizadas:  # T5DBG
+            faltan = sorted(wanted_c - realizadas)  # T5DBG
+            fallas.append(f"(c) deseadas sin fila: {len(faltan)} p.ej. {faltan[:5]}")  # T5DBG
+        sobran = realizadas - wanted_c - pinned  # T5DBG
+        if sobran:  # T5DBG
+            fallas.append(f"(c) filas fuera de rango y no pineadas: {sorted(sobran)[:5]}")  # T5DBG
+        esperado = max(sm.total_height, self.height)  # T5DBG
+        dif = abs(alto - esperado)  # T5DBG
+        if dif > 0.5:  # T5DBG
+            fallas.append(f"(d) contenedor.height={alto:.1f} esperado={esperado:.1f} dif={dif:.1f}")  # T5DBG
+        rango = f"[{min(wanted_c)},{max(wanted_c)}] n={len(wanted_c)}" if wanted_c else "[]"  # T5DBG
+        resumen = (f"T5DBG check: lineas={total} filas={len(self._filas)} "  # T5DBG
+                   f"rango={rango} pineadas={sorted(pinned)} contadores={self._t5dbg_cont} "  # T5DBG
+                   f"max_filas={self._t5dbg_max_filas} salto_max={self._t5dbg_salto_max:.1f}px "  # T5DBG
+                   f"buffer={self.viewport_buffer_screens}")  # T5DBG
+        if not fallas:  # T5DBG
+            Logger.info(f"{resumen} -> 0 fallas")  # T5DBG
+        else:  # T5DBG
+            Logger.info(f"{resumen} -> {len(fallas)} fallas: " + " | ".join(fallas[:5]))  # T5DBG
 
     # ========================================================================
     # UTILIDADES

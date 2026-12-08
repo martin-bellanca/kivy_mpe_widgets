@@ -249,6 +249,21 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
             self.label.pos_hint = {'x': 0, 'y': 0}
             self.label.opacity = 1
 
+        self.paint_from_state()
+        return True
+
+    def paint_from_state(self):
+        """
+        Pinta la fila según el LineState actual (T5 Etapa 3): resaltado de
+        búsqueda si `matched_search`, selección sin animación, y visibilidad/alto.
+
+        Es la cola de `rebind`; el coordinador también la llama al final de crear
+        una fila nueva (con los callbacks ya cableados), para que una fila NUEVA
+        de una línea seleccionada / con coincidencia / filtrada nazca igual que
+        una rebindeada.
+        """
+        line_state = self.line_state
+
         # Resaltado de búsqueda vigente
         if (line_state.matched_search and self.search_highlighter is not None
                 and hasattr(self.label, 'text')):
@@ -260,7 +275,6 @@ class MDDocumentLine(ThemableBehavior, BoxLayout):
 
         # Visibilidad y alto
         self._on_visible(line_state, line_state.visible)
-        return True
 
     # ------------------------------------------------------- tipo de línea
     def _on_type_changed(self, line_state, index, old_type, new_type):

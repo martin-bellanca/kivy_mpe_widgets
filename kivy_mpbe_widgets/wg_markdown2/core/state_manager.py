@@ -24,6 +24,8 @@ Fecha: 2026-02-01
 Autor: Martin Pablo Bellanca
 """
 
+import math
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, Set, List, Optional, Tuple, Any
@@ -162,6 +164,7 @@ class DocumentStateManager(EventDispatcher):
         self.register_event_type('on_line_removed')
         self.register_event_type('on_line_moved')
         self.register_event_type('on_line_state_changed')
+        self.register_event_type('on_geometry_changed')
 
         # ====================================================================
         # Almacenamiento de estados
@@ -188,12 +191,13 @@ class DocumentStateManager(EventDispatcher):
         # ====================================================================
         # Geometría
         # ====================================================================
+        # Listas planas alineadas con `_line_states` (T5 ítem 3.12). Invariante,
+        # válida al terminar toda operación pública:
+        #   _line_heights[i]     == _line_states[i].height
+        #   _line_y_positions[i] == _line_states[i].y_position
+        # Permiten recalcular y buscar sin leer propiedades de Kivy línea por línea.
         self._line_y_positions: List[float] = []
-
-        # ====================================================================
-        # Configuración
-        # ====================================================================
-        self._viewport_buffer: int = 5  # Líneas extra arriba/abajo del viewport
+        self._line_heights: List[float] = []
 
         # ====================================================================
         # Geometría - recálculo coalescido (T5 ítem 1.3)
@@ -206,6 +210,9 @@ class DocumentStateManager(EventDispatcher):
         # (p. ej. en tests headless, donde no hay loop de Kivy que dispare el
         # trigger).
         self._geometry_dirty = False
+        # Primera línea cuya geometría pudo cambiar (None = nada pendiente).
+        # `_mark_geometry_dirty(desde)` acumula el mínimo (T5 ítem 3.12).
+        self._geometry_desde: Optional[int] = None
         self._geometry_trigger = Clock.create_trigger(
             lambda dt: self.flush_geometry(), -1)
 
@@ -229,6 +236,10 @@ class DocumentStateManager(EventDispatcher):
 
     def on_line_state_changed(self, event: LineStateEvent):
         """Handler por defecto para on_line_state_changed."""
+        pass
+
+    def on_geometry_changed(self):
+        """Handler por defecto para on_geometry_changed."""
         pass
 
     # ========================================================================
@@ -299,10 +310,12 @@ class DocumentStateManager(EventDispatcher):
             )
 
             self._line_states.append(state)
+            self._line_heights.append(estimated_height)
+            self._line_y_positions.append(math.nan)
             self._visible_indices.add(i)
 
         # Calcular geometría inicial
-        self._recalculate_geometry()
+        self._recalculate_geometry(0)
 
         Logger.info(
             f"DocumentStateManager: Loaded {len(self._line_states)} lines, "
@@ -322,6 +335,8 @@ class DocumentStateManager(EventDispatcher):
         self._filtered_indices.clear()
         self._search_matches.clear()
         self._line_y_positions.clear()
+        self._line_heights.clear()
+        self._geometry_desde = None
         self.total_height = 0.0
 
         Logger.info("DocumentStateManager: Cleared all states")
@@ -744,7 +759,7 @@ class DocumentStateManager(EventDispatcher):
         if changed:
             # La geometría depende de qué líneas son visibles (T5 ítem 1.3):
             # marcar sucio en vez de recalcular acá mismo.
-            self._mark_geometry_dirty()
+            self._mark_geometry_dirty(index)
 
     def set_search_match(self, index: int, value: bool):
         """
@@ -818,7 +833,8 @@ class DocumentStateManager(EventDispatcher):
             return
 
         state.height = new_height
-        self._mark_geometry_dirty()
+        self._line_heights[index] = new_height
+        self._mark_geometry_dirty(index)
 
     # ========================================================================
     # OPERACIONES DE DOCUMENTO (dispatch eventos)
@@ -864,6 +880,9 @@ class DocumentStateManager(EventDispatcher):
 
         # Insertar en lista en la posición correcta
         self._line_states.insert(index, new_state)
+        self._line_heights.insert(index, estimated_height)
+        # y provisoria NaN: nunca es igual a la y calculada, así que se escribe siempre
+        self._line_y_positions.insert(index, math.nan)
 
         # Reindexar líneas posteriores (actualizar sus índices internos)
         for i in range(index + 1, len(self._line_states)):
@@ -883,7 +902,7 @@ class DocumentStateManager(EventDispatcher):
 
         # Sincronizar el documento (lista guardable + links) y geometría
         self._sync_md_lines()
-        self._recalculate_geometry()
+        self._recalculate_geometry(min(index, len(self._line_states) - 1))
 
         # Disparar evento
         event = LineStateEvent(
@@ -917,6 +936,8 @@ class DocumentStateManager(EventDispatcher):
 
         # Obtener estado antes de eliminar
         removed_state = self._line_states.pop(index)
+        self._line_heights.pop(index)
+        self._line_y_positions.pop(index)
 
         # Reindexar líneas posteriores (actualizar sus índices internos)
         for i in range(index, len(self._line_states)):
@@ -936,7 +957,7 @@ class DocumentStateManager(EventDispatcher):
 
         # Sincronizar el documento (lista guardable + links) y geometría
         self._sync_md_lines()
-        self._recalculate_geometry()
+        self._recalculate_geometry(index)
 
         # Disparar evento
         event = LineStateEvent(
@@ -981,6 +1002,9 @@ class DocumentStateManager(EventDispatcher):
         # Mover en la lista (pop + insert)
         state_to_move = self._line_states.pop(from_index)
         self._line_states.insert(to_index, state_to_move)
+        # Misma permutación en las listas planas de geometría
+        self._line_heights.insert(to_index, self._line_heights.pop(from_index))
+        self._line_y_positions.insert(to_index, self._line_y_positions.pop(from_index))
 
         # Reindexar todas las líneas afectadas
         if from_index < to_index:
@@ -1002,7 +1026,7 @@ class DocumentStateManager(EventDispatcher):
 
         # Sincronizar el documento (lista guardable + links) y geometría
         self._sync_md_lines()
-        self._recalculate_geometry()
+        self._recalculate_geometry(min(from_index, to_index))
 
         # Disparar evento
         event = LineStateEvent(
@@ -1089,12 +1113,28 @@ class DocumentStateManager(EventDispatcher):
     # GEOMETRÍA
     # ========================================================================
 
-    def _mark_geometry_dirty(self):
+    @property
+    def geometry_dirty(self) -> bool:
+        """
+        True si hay un recálculo de geometría pendiente (sólo lectura).
+
+        Lo usa el editor para saber si todavía va a llegar un
+        `on_geometry_changed` en este frame (T5 ítem 3.11).
+        """
+        return self._geometry_dirty
+
+    def _mark_geometry_dirty(self, desde: int = 0):
         """
         Marca la geometría como desactualizada y dispara el recálculo
         coalescido (un único `_recalculate_geometry()` antes del próximo
         frame, vía Clock trigger). T5 ítem 1.3.
+
+        Args:
+            desde: Primera línea cuya geometría pudo cambiar. Se acumula el
+                mínimo entre todas las marcas pendientes (T5 ítem 3.12).
         """
+        if self._geometry_desde is None or desde < self._geometry_desde:
+            self._geometry_desde = desde
         self._geometry_dirty = True
         self._geometry_trigger()
 
@@ -1109,33 +1149,56 @@ class DocumentStateManager(EventDispatcher):
         if self._geometry_dirty:
             self._recalculate_geometry()
 
-    def _recalculate_geometry(self):
+    def _recalculate_geometry(self, desde: Optional[int] = None):
         """
-        Recalcular posiciones Y de todas las líneas visibles.
+        Recalcular posiciones Y desde la línea `desde` en adelante.
 
-        Actualiza y_position de cada LineState y el total_height.
+        Actualiza y_position de cada LineState y el total_height. Es
+        incremental (T5 ítem 3.12): arranca en el mínimo entre `desde` y la
+        marca pendiente (`_geometry_desde`); las líneas anteriores no cambian.
+        Sólo escribe `y_position` donde el valor realmente cambió.
+
+        Args:
+            desde: Primera línea a recalcular. None = sólo lo pendiente
+                (lo usa `flush_geometry`); 0 = todo.
         """
-        # Recálculo en curso: limpiar el flag de "sucio" ya.
+        pendiente = self._geometry_desde
+        if desde is None:
+            desde = pendiente if pendiente is not None else 0
+        elif pendiente is not None:
+            desde = min(desde, pendiente)
+
+        # Recálculo en curso: limpiar el flag de "sucio" y el pendiente ya.
         self._geometry_dirty = False
+        self._geometry_desde = None
 
-        # Redimensionar lista de posiciones Y para que coincida con _line_states
-        self._line_y_positions = [0.0] * len(self._line_states)
+        estados = self._line_states
+        ys = self._line_y_positions
+        hs = self._line_heights
+        n = len(estados)
+        desde = max(0, min(desde, n))
 
-        current_y = 0.0
+        visibles = self._visible_indices
+        todas_visibles = len(visibles) == n
 
-        # Recorrer líneas visibles en orden
-        for index in sorted(self._visible_indices):
-            if not (0 <= index < len(self._line_states)):
-                continue
+        # Y inicial: fin de la línea anterior (su alto sólo cuenta si es visible)
+        if desde == 0:
+            current_y = 0.0
+        else:
+            previa = desde - 1
+            current_y = ys[previa]
+            if todas_visibles or previa in visibles:
+                current_y += hs[previa]
 
-            state = self._line_states[index]
-
-            # Actualizar posición Y directamente (mutable)
-            state.y_position = current_y
-            self._line_y_positions[index] = current_y
-
-            # Avanzar Y con altura de esta línea
-            current_y += state.height
+        for i in range(desde, n):
+            # Las líneas filtradas toman como y la de donde estarían (el
+            # acumulado, sin sumar su alto): así `_line_y_positions` queda no
+            # decreciente sobre TODOS los índices y se puede buscar con bisect.
+            if ys[i] != current_y:
+                ys[i] = current_y
+                estados[i].y_position = current_y
+            if todas_visibles or i in visibles:
+                current_y += hs[i]
 
         # Guardar altura total
         self.total_height = current_y
@@ -1145,20 +1208,35 @@ class DocumentStateManager(EventDispatcher):
             f"total_height={self.total_height:.0f}px"
         )
 
+        # Avisar SIEMPRE (aunque el alto total no cambie: una línea pudo
+        # crecer y otra achicarse). T5 ítem 3.9.
+        self.dispatch('on_geometry_changed')
+
     def get_visible_in_viewport(
         self,
         scroll_y: float,
-        viewport_height: float
+        viewport_height: float,
+        buffer_screens: float = 1.0
     ) -> List[int]:
         """
-        Calcular qué líneas deben renderizarse en el viewport actual.
+        Calcular qué líneas deben realizarse para el viewport actual (T5 Etapa 3).
+
+        Convierte `scroll_y` igual que el ScrollView de Kivy: el desplazamiento
+        desde arriba es `(1 - scroll_y) * (total_height - viewport_height)`
+        (con contenido más corto que el viewport no hay desplazamiento). El
+        rango devuelto es el viewport ampliado `buffer_screens` pantallas hacia
+        arriba y hacia abajo.
 
         Args:
-            scroll_y: Posición de scroll (0.0=bottom, 1.0=top)
+            scroll_y: Posición de scroll (0.0=bottom, 1.0=top); se acota a [0, 1]
             viewport_height: Altura del viewport en pixels
+            buffer_screens: Margen en pantallas (múltiplos de `viewport_height`)
+                por arriba y por abajo. `math.inf` = sin límite (todas las
+                líneas visibles).
 
         Returns:
-            Lista ordenada de índices a renderizar (incluye buffer)
+            Lista ordenada de índices VISIBLES (las filtradas nunca entran) cuya
+            línea intersecta el rango (criterio inclusivo en los bordes).
         """
         # La geometría puede estar sucia (alturas reportadas desde la última
         # vez que se recalculó): asegurar que esté al día antes de usarla.
@@ -1167,27 +1245,36 @@ class DocumentStateManager(EventDispatcher):
         if not self._visible_indices:
             return []
 
-        # Convertir scroll_y a posición absoluta
-        scroll_pos = self.total_height * (1.0 - scroll_y)
+        if math.isinf(buffer_screens):
+            return sorted(self._visible_indices)
 
-        # Calcular rango del viewport con buffer
-        buffer_height = self._viewport_buffer * 30.0
+        scroll_y = max(0.0, min(1.0, scroll_y))
+        desplazable = max(0.0, self.total_height - viewport_height)
+        top = (1.0 - scroll_y) * desplazable
+        margen = buffer_screens * viewport_height
+        rango_ini = top - margen
+        rango_fin = top + viewport_height + margen
 
-        viewport_start = max(0, scroll_pos - buffer_height)
-        viewport_end = min(
-            self.total_height,
-            scroll_pos + viewport_height + buffer_height
-        )
+        # Comienzo por búsqueda binaria: `_line_y_positions` es no decreciente
+        # sobre todos los índices. Sólo la línea anterior a la primera con
+        # y >= rango_ini puede terminar (bottom) dentro del rango sin empezar
+        # en él; las anteriores a esa terminan antes de rango_ini.
+        ys = self._line_y_positions
+        hs = self._line_heights
+        visibles_set = self._visible_indices
+        n = len(ys)
+        todas_visibles = len(visibles_set) == n
+        primero = max(0, bisect_left(ys, rango_ini) - 1)
 
-        # Encontrar líneas que intersectan con viewport
+        # Líneas visibles que intersectan el rango (se corta al pasar el final)
         visible_in_viewport = []
-
-        for index in sorted(self._visible_indices):
-            state = self._line_states[index]
-            line_top = state.y_position
-            line_bottom = state.y_position + state.height
-
-            if line_bottom >= viewport_start and line_top <= viewport_end:
+        for index in range(primero, n):
+            line_top = ys[index]
+            if line_top > rango_fin:
+                break
+            if not (todas_visibles or index in visibles_set):
+                continue
+            if line_top + hs[index] >= rango_ini:
                 visible_in_viewport.append(index)
 
         return visible_in_viewport

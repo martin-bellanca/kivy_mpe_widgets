@@ -164,3 +164,21 @@ if __name__ == "__main__":
     test_set_visibility_excluye_y_restaura_total()
     test_get_visible_in_viewport_hace_flush()
     print("OK")
+
+
+# ----------------------------------------------- evento on_geometry_changed
+def test_on_geometry_changed_una_vez_por_recalculo_aunque_no_cambie_el_total():
+    sm = _crear_state_manager(3)
+    sm.flush_geometry()
+    avisos = []
+    sm.bind(on_geometry_changed=lambda *a: avisos.append(1))
+    total = sm.total_height
+    # línea 0 +5 px y línea 1 -5 px: el total no cambia
+    sm.update_line_height(0, sm.get_state(0).height + 5)
+    sm.update_line_height(1, sm.get_state(1).height - 5)
+    assert avisos == []  # coalescido: todavía no recalculó
+    sm.flush_geometry()
+    assert sm.total_height == total
+    assert len(avisos) == 1
+    sm.flush_geometry()  # no está sucia: no avisa de nuevo
+    assert len(avisos) == 1
